@@ -2,6 +2,7 @@ import { error } from '@sveltejs/kit';
 import { resolveGroupAdmin } from '$lib/server/groups';
 import { getMemberById, canEditMember } from '$lib/server/members';
 import { hardPurgeMember } from '$lib/server/member-write';
+import { IDENTITY_CLAIM_LOCK_SQL } from '$lib/server/member-write-core';
 import { query, withTransaction } from '$lib/server/postgres';
 import { deleteAvatar } from '$lib/server/avatars';
 import { deleteSession, deleteUserSessions } from '$lib/server/session-store';
@@ -14,8 +15,12 @@ export type RemovalTarget = { email: string; identSubject: string | null };
 
 type Requester = { subject: string; email: string } | null;
 
+// `signedOut` is present only when this attempt's own cleanup ended the
+// requester's session, which is when the caller clears its cookie. A person who
+// still belongs to another group keeps that session there, and an attempt that
+// found the removal already ended does not know which way it went.
 export type RemovalOutcome =
-	| { ok: true; self: boolean }
+	| { ok: true; self: boolean; signedOut?: true }
 	| { ok: false; stage: 'purge' | 'cleanup'; message: string };
 
 export const CLEANUP_FAILED =
@@ -67,6 +72,13 @@ export async function pendingRemovalFor(
 	return canEditMember(target, user, false) || (await resolveGroupAdmin(group, user));
 }
 
+// The photo and the sessions belong to the person, not to this group's row: an
+// address with a row in another group still shows that photo there and signs in
+// there with those sessions, the requester's current one included, so all of
+// them stay. The caller holds IDENTITY_CLAIM_LOCK_SQL on `db`, so no row can
+// take the address between this answer and the commit. Returns whether the
+// sessions ended.
+//
 // Every step is idempotent, so a retry repeats the whole list. The requester's
 // own sessions go last: any earlier failure leaves them signed in, and so able
 // to retry, rather than signed out of a half-finished removal. The photo is
@@ -75,10 +87,18 @@ export async function pendingRemovalFor(
 // connection while each waits for one more.
 export async function finishRemoval(
 	db: Queryable,
+	groupId: string,
 	target: RemovalTarget,
 	requester: Requester,
 	sid?: string
-): Promise<void> {
+): Promise<boolean> {
+	const { rowCount } = await db.query(
+		`SELECT 1 FROM member
+		  WHERE group_id <> $1 AND (email = $2 OR ident_subject = $3)
+		  LIMIT 1`,
+		[groupId, target.email, target.identSubject]
+	);
+	if (rowCount) return false;
 	await deleteAvatar(target.email, db);
 	const own = requester?.subject;
 	const subjects = [
@@ -87,9 +107,11 @@ export async function finishRemoval(
 	subjects.sort((a, b) => Number(a === own) - Number(b === own));
 	for (const subject of subjects) await deleteUserSessions(subject);
 	if (sid) await deleteSession(sid);
+	return true;
 }
 
-// One removal's cleanup at a time. Every attempt takes this lock, then asks
+// One removal's cleanup at a time. Every attempt takes this lock and then the
+// identity lock (see finishRemoval), then asks
 // again whether the removal is still pending, so an attempt admitted before
 // another one finished finds the completion row and stops instead of acting on
 // a photo or a session that appeared after it.
@@ -162,7 +184,8 @@ export async function removeMember(
 	try {
 		const cleaned = await withTransaction(async (client) => {
 			await client.query(REMOVAL_LOCK_SQL, [group.id, memberId]);
-			if (await removalEnded(client, group.id, memberId, target)) return false;
+			await client.query(IDENTITY_CLAIM_LOCK_SQL);
+			if (await removalEnded(client, group.id, memberId, target)) return null;
 			await auditIn(client, {
 				...actorOf(user),
 				category: 'membership',
@@ -171,17 +194,20 @@ export async function removeMember(
 				groupSlug: group.slug,
 				targetId: memberId
 			});
-			await finishRemoval(client, target, self ? user : null, self ? sid : undefined);
-			return true;
+			return finishRemoval(client, group.id, target, self ? user : null, self ? sid : undefined);
 		});
-		if (!cleaned) {
+		if (cleaned === null) {
+			// This attempt ended nothing, and whether the attempt that did kept the
+			// sessions is not recorded, so the cookie is left alone. A session that
+			// earlier cleanup revoked is a spent cookie the session loader clears
+			// on the next request; one it kept still signs the person in elsewhere.
 			log.info('member-delete.cleanup-ended', { groupId: group.id, memberId });
 			return { ok: true, self };
 		}
+		log.info('member-delete.done', { groupId: group.id, memberId, self, sessionsEnded: cleaned });
+		return self && cleaned ? { ok: true, self, signedOut: true } : { ok: true, self };
 	} catch (e) {
 		log.error('member-delete.cleanup-failed', { groupId: group.id, memberId, error: e as Error });
 		return { ok: false, stage: 'cleanup', message: CLEANUP_FAILED };
 	}
-	log.info('member-delete.done', { groupId: group.id, memberId, self });
-	return { ok: true, self };
 }

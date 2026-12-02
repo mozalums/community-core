@@ -1,10 +1,23 @@
 import { error, json } from '@sveltejs/kit';
 import { getGroupBySlug, resolveGroupAdmin, type Group } from '$lib/server/groups';
 import { getMemberById, canEditMember, type Member } from '$lib/server/members';
-import { putAvatar, deleteAvatar, ACCEPTED_TYPES, MAX_AVATAR_BYTES } from '$lib/server/avatars';
+import {
+	putAvatar,
+	deleteAvatar,
+	avatarIdForOrCreate,
+	ACCEPTED_TYPES,
+	MAX_AVATAR_BYTES
+} from '$lib/server/avatars';
 import { normalizeAvatar } from '$lib/server/avatar-image';
 import { updateMember } from '$lib/server/member-write';
-import { actorOf } from '$lib/server/audit-core';
+import { actorOf, auditIn } from '$lib/server/audit-core';
+import {
+	GROUP_LOCK_SQL,
+	IDENTITY_CLAIM_LOCK_SQL,
+	type Client
+} from '$lib/server/member-write-core';
+import { isAdmin } from '$lib/server/admin';
+import { query, withTransaction } from '$lib/server/postgres';
 import { optionalFieldByRole } from '$lib/server/field-schema';
 import { checkProfileUrl } from '$lib/server/profile-url';
 import { log } from '$lib/server/log';
@@ -12,15 +25,19 @@ import { isUuid } from '$lib/group-nav';
 import type { RequestHandler } from './$types';
 
 // The photo's URL is a member field like any other, written through the same
-// transaction as a profile save, so a CSV export carries it. The id is the
-// one putAvatar returns and never changes for a given row, so replacing a
-// photo leaves the URL correct without a second write. A failed write fails
-// the request: the bytes are stored by then, and a retry writes the same URL.
-// A skin with no avatar-role field has no such column to carry: the photo is
-// stored and served all the same, and nothing is written to the member row.
+// transaction as a profile save, so a CSV export carries it. The row's public
+// id never changes, so replacing a photo leaves the URL correct without a
+// second write. A skin with no avatar-role field has no such column to carry:
+// the photo is stored and served all the same, and nothing is written to the
+// member row.
 const AVATAR_KEY = optionalFieldByRole('avatar')?.key;
 
-// Own-profile-or-admin gate, mirroring the edit page's resolveEditable.
+// Own-profile-or-admin gate, mirroring the edit page's resolveEditable, with
+// one narrowing. A photo is keyed by address, not by membership, so it is the
+// same picture in every group the address belongs to. A group admin may change
+// it only while that group is the only one showing it; past that, only the
+// person or a superadmin may, or an admin who imported a stranger's address
+// could replace the photo another community shows for them.
 async function editableMember(
 	params: { slug: string; id: string },
 	locals: App.Locals
@@ -37,26 +54,86 @@ async function editableMember(
 		if (!isUuid(params.id)) throw error(404, 'No such member');
 		throw error(403, 'You can only edit your own profile');
 	}
+	await refuseSharedPhoto(query, group, member, locals.user);
 	return { group, member, admin };
 }
 
-function recordAvatarUrl(
+const SHARED_PHOTO = 'This photo is shown in another community, so only its owner can change it';
+
+type Ask = (text: string, values: unknown[]) => Promise<{ rowCount: number | null }>;
+
+async function refuseSharedPhoto(
+	ask: Ask,
+	group: Group,
+	member: Member,
+	user: App.Locals['user']
+): Promise<void> {
+	if (canEditMember(member, user, false) || isAdmin(user?.subject)) return;
+	const { rowCount } = await ask(
+		'SELECT 1 FROM member WHERE email = $1 AND group_id <> $2 LIMIT 1',
+		[member.email, group.id]
+	);
+	if (rowCount) throw error(403, SHARED_PHOTO);
+}
+
+// The check above answers early, before an upload is read; this one is the
+// answer the write acts on. The group lock keeps the row from being purged,
+// and the identity lock, held exclusively, keeps any row anywhere from taking
+// this address (migration 21's triggers hold it shared on every insert and
+// address change) until the photo change commits. Asked without them, a
+// membership in another group could commit between the question and the
+// write. Both locks in the order every other writer takes them.
+async function guardWrite(
+	db: Client,
+	group: Group,
+	member: Member,
+	user: App.Locals['user']
+): Promise<void> {
+	await db.query(GROUP_LOCK_SQL, [group.id]);
+	await db.query(IDENTITY_CLAIM_LOCK_SQL);
+	const { rowCount } = await db.query(
+		'SELECT 1 FROM member WHERE group_id = $1 AND id = $2 AND email = $3',
+		[group.id, member.id, member.email]
+	);
+	if (!rowCount) throw error(404, 'No such member');
+	await refuseSharedPhoto((t, v) => db.query(t, v), group, member, user);
+}
+
+// The photo write, its audit row and (where the skin has the field) the URL on
+// the member row commit together, behind guardWrite on the same transaction.
+// The audit row is the only trail a skin with no avatar-role field has, and a
+// write that outlived a failed audit insert would leave none.
+function commitAvatar(
 	group: Group,
 	member: Member,
 	admin: boolean,
 	user: App.Locals['user'],
-	value: string
-): Promise<number> {
-	if (!AVATAR_KEY) return Promise.resolve(0);
+	action: 'member.avatar-replaced' | 'member.avatar-removed',
+	value: string,
+	write: (db: Client) => Promise<unknown>
+): Promise<unknown> {
+	const also = async (client: Client) => {
+		await guardWrite(client, group, member, user);
+		await write(client);
+		await auditIn(client, {
+			...actorOf(user),
+			category: 'data',
+			action,
+			groupId: group.id,
+			groupSlug: group.slug,
+			targetEmail: member.email,
+			targetSubject: member.identSubject,
+			targetId: member.id
+		});
+	};
+	if (!AVATAR_KEY) return withTransaction(also);
 	return updateMember(
 		group,
 		member.id,
 		{ [AVATAR_KEY]: value },
 		actorOf(user),
 		{ admin },
-		{
-			allow: [AVATAR_KEY]
-		}
+		{ allow: [AVATAR_KEY], also }
 	);
 }
 
@@ -94,20 +171,37 @@ export const POST: RequestHandler = async ({ params, locals, request, url }) => 
 		return json({ error: image.error }, { status: 400 });
 	}
 
-	const avatarId = await putAvatar(member.email, image.bytes, image.contentType);
+	// The id exists before the transaction so the URL can be written in it.
+	// putAvatar keeps a row's public_id, so the upload lands under this one; the
+	// check turns a future change to that into a rolled-back request rather than
+	// a member row pointing at nothing. A rolled-back upload leaves only the
+	// empty row a page view would have created for this address anyway.
+	const avatarId = await avatarIdForOrCreate(member.email);
+	await commitAvatar(
+		group,
+		member,
+		admin,
+		locals.user,
+		'member.avatar-replaced',
+		`${url.origin}/avatar/${avatarId}`,
+		async (db) => {
+			const stored = await putAvatar(member.email, image.bytes, image.contentType, db);
+			if (stored !== avatarId) throw new Error('avatar public id moved during upload');
+		}
+	);
 	log.info('avatar.uploaded', {
 		memberId: member.id,
 		bytes: image.bytes.length,
 		type: image.contentType
 	});
-	await recordAvatarUrl(group, member, admin, locals.user, `${url.origin}/avatar/${avatarId}`);
 	return json({ ok: true });
 };
 
 export const DELETE: RequestHandler = async ({ params, locals }) => {
 	const { group, member, admin } = await editableMember(params, locals);
-	await deleteAvatar(member.email);
+	await commitAvatar(group, member, admin, locals.user, 'member.avatar-removed', '', (db) =>
+		deleteAvatar(member.email, db)
+	);
 	log.info('avatar.removed', { memberId: member.id });
-	await recordAvatarUrl(group, member, admin, locals.user, '');
 	return json({ ok: true });
 };

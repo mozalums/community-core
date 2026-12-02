@@ -119,6 +119,19 @@ test('confirming spends the token, mints the session, and lands on the callback'
 	assert.equal(store.has(TOKEN), false, 'the token survived confirmation and is replayable');
 });
 
+// The destination was judged when the link was issued, and a link minted before
+// the parser-based check carries whatever the old check let through. The
+// browser strips the tab, so `/\t/evil.example` is `//evil.example` to it.
+test('a callback stored with a tab after the slash lands on the fallback', async () => {
+	seed();
+	store.set(TOKEN, { email: EMAIL, callbackUrl: decodeURIComponent('/%09/evil.example') });
+
+	const res = await submit('confirm', { token: TOKEN });
+
+	assert.equal(res.redirect?.status, 303);
+	assert.equal(res.redirect?.location, '/members');
+});
+
 test('a spent token renders the recovery form rather than a dead end', async () => {
 	seed();
 	await submit('confirm', { token: TOKEN });

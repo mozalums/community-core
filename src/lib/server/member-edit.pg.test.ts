@@ -240,9 +240,13 @@ test('E32 R6: a revocation that fails after the purge is retried from the audit 
 test('E32 R6: a completion that fails at commit, after the sessions are gone, stays pending and reachable through sign-in', opts, async () => {
 	const removal = await import('../../routes/group/[slug]/removal/[id]/+page.server');
 	const id = await imported();
+	// Scoped to this member: the trigger is database-wide, and a removal in
+	// another test file running alongside this one must still commit.
 	await pool!.query(`CREATE FUNCTION e32_commit_reject() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
-			IF NEW.action = 'member.removal-completed' THEN RAISE EXCEPTION 'commit rejected'; END IF;
+			IF NEW.action = 'member.removal-completed' AND NEW.target_id = '${id}' THEN
+				RAISE EXCEPTION 'commit rejected';
+			END IF;
 			RETURN NULL;
 		END $$`);
 	await pool!.query(`CREATE CONSTRAINT TRIGGER e32_commit_reject AFTER INSERT ON audit_event

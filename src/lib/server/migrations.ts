@@ -8,6 +8,12 @@ import type pg from 'pg';
 import { currentSkin } from '../skin/load';
 import type { SkinField } from '../skin/schema';
 import { coreSite, reduceLink, storedLinks } from '../links';
+import { auditIn } from './audit-core';
+import {
+	GROUP_LOCK_SQL,
+	MAX_RETIRED_USERNAMES,
+	releaseRetiredPastCapIn
+} from './member-write-core';
 
 // Arbitrary but fixed 64-bit key for pg_advisory_lock. Don't change it.
 const ADVISORY_LOCK_KEY = 4_607_001;
@@ -109,6 +115,50 @@ export async function convertLinkedin(
 	return (
 		`migration 22: ${tally.linkedin} LinkedIn value(s) converted, ${tally.website} moved to the website link, ` +
 		`${tally.kept} kept under ${UNCONVERTED_LINKEDIN_KEY} (pnpm report-bad-profile-urls lists them)`
+	);
+}
+
+// Names retired before the cap existed would otherwise stay held until their
+// owner renamed again, which a squatter never has to do. Each group's
+// member-write lock is taken first, as every write to the retired table does,
+// and each member who loses a name gets the audit row a rename past the cap
+// writes.
+export async function releaseRetiredPastCap(client: pg.ClientBase): Promise<string> {
+	const { rows: groups } = await client.query<{ group_id: string }>(
+		`SELECT DISTINCT group_id FROM member_username_retired ORDER BY group_id`
+	);
+	for (const g of groups) await client.query(GROUP_LOCK_SQL, [g.group_id]);
+	const freed = await releaseRetiredPastCapIn(client, null);
+	const byMember = new Map<string, string[]>();
+	for (const r of freed)
+		byMember.set(r.member_id, [...(byMember.get(r.member_id) ?? []), r.username]);
+	for (const [memberId, names] of byMember) {
+		const {
+			rows: [m]
+		} = await client.query<{
+			group_id: string;
+			slug: string;
+			email: string;
+			subject: string | null;
+		}>(
+			`SELECT m.group_id, g.slug, m.email::text AS email, m.ident_subject AS subject
+			   FROM member m JOIN "group" g ON g.id = m.group_id WHERE m.id = $1`,
+			[memberId]
+		);
+		await auditIn(client, {
+			category: 'data',
+			action: 'member.updated',
+			groupId: m.group_id,
+			groupSlug: m.slug,
+			targetEmail: m.email,
+			targetSubject: m.subject,
+			targetId: memberId,
+			meta: { releasedUsernames: names.sort(), reason: 'retired-username-cap' }
+		});
+	}
+	return (
+		`migration 23: ${freed.length} retired username(s) released from ${byMember.size} member(s) ` +
+		`holding more than ${MAX_RETIRED_USERNAMES}`
 	);
 }
 
@@ -1062,6 +1112,15 @@ export const MIGRATIONS: Migration[] = [
 			CREATE INDEX IF NOT EXISTS member_search_tsv_idx
 				ON member USING gin (search_tsv);
 		`
+	},
+	{
+		// A member keeps at most MAX_RETIRED_USERNAMES given-up names; renames
+		// enforce it from here on, and this releases what was held beyond it
+		// before (`run`).
+		version: 23,
+		name: 'retired_username_cap',
+		run: (client) => releaseRetiredPastCap(client),
+		sql: 'SELECT 1'
 	}
 ];
 
@@ -1080,7 +1139,11 @@ export const MIGRATIONS: Migration[] = [
 //
 // 22 drops member.linkedin, which an older instance selects by name, and
 // rewrites the LinkedIn values an older instance would write back as columns.
-export const WRITER_CUTOVER_VERSIONS: ReadonlySet<number> = new Set([13, 15, 16, 22]);
+//
+// 23 trims each member's retired names to the cap once. An older instance
+// retires names with no cap, and the ledger never runs 23 again, so a rename
+// it served after the trim would leave a hoard nothing releases.
+export const WRITER_CUTOVER_VERSIONS: ReadonlySet<number> = new Set([13, 15, 16, 22, 23]);
 
 // Why the gating runner must not apply a pending cutover migration yet, or null
 // when it may. Two conditions, because neither is enough alone: the operator
@@ -1107,7 +1170,7 @@ export async function writerCutoverRefusal(
 	} = await client.query<{ db: string }>('SELECT current_database() AS db');
 	if (stoppedFor !== db) {
 		return (
-			`migration ${pending.join(', ')} changes what a running app reads and needs every app ` +
+			`migration ${pending.join(', ')} changes what a running app reads or writes and needs every app ` +
 			`instance stopped first. Build the new image, stop the app, then run again with ` +
 			`LOREM_WRITERS_STOPPED=${db} (docs/deployment.md, Migrations). ` +
 			`Nothing was applied.`

@@ -1,10 +1,28 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { mock, test } from 'node:test';
+import { loadSkinDir, skinDir, skinModuleSource } from '../skin/load';
 
 // The username rule, and the reference docs that describe it. The rule is
 // pure; the module's queries are never reached here.
 mock.module('$lib/server/postgres', { namedExports: { query: async () => ({ rows: [] }) } });
+
+// The running skin with one community word added to its `usernames.reserved`,
+// served as `$skin/skin.yaml` in the form a build serves it. A data: URL,
+// because register-node re-points any answer on disk, a mock's included.
+const running = loadSkinDir(skinDir());
+assert.ok(!running.skin.usernames?.reserved?.includes('crew'), 'the skin already reserves "crew"');
+const extended = skinModuleSource({
+	skin: { ...running.skin, usernames: { reserved: ['crew'] } },
+	theme: running.theme
+});
+registerHooks({
+	resolve: (specifier, context, next) =>
+		specifier === '$skin/skin.yaml'
+			? { url: `data:text/javascript,${encodeURIComponent(extended)}`, shortCircuit: true }
+			: next(specifier, context)
+});
 
 const { checkUsername, RESERVED_USERNAMES, USERNAME_MAX, USERNAME_MIN } =
 	await import('./usernames');
@@ -45,6 +63,28 @@ test('F11 R2: all digits, a uuid and a reserved name are refused, each by its ow
 	}
 	const refused = checkUsername('ab');
 	assert.ok(!refused.ok && refused.status === 'invalid' && /3 to 30/.test(refused.message));
+});
+
+test('B44 R1: staff and authority words are reserved, and the skin extends the list', () => {
+	for (const name of [
+		'support',
+		'help',
+		'moderator',
+		'mod',
+		'staff',
+		'official',
+		'team',
+		'admin-team',
+		'security',
+		'root',
+		'system',
+		'owner'
+	]) {
+		assert.equal(rule(name), 'reserved', name);
+		assert.equal(rule(name.toUpperCase()), 'reserved', name);
+	}
+	assert.equal(rule('crew'), 'reserved', "the skin's usernames.reserved was not read");
+	assert.equal(rule('crewmate'), 'ok');
 });
 
 test('F11 R2: every child segment of the members route directory is reserved', () => {

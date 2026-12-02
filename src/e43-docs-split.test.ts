@@ -99,7 +99,7 @@ test('E43 R2: one reference page per subject under docs, written for any deploym
 	}
 	const hostConfig = section(deployment, 'Host configuration \\(`deploy/deploy.env`\\)');
 	const variables = [...read('deploy/deploy.env.example').matchAll(/^#([A-Z_]+)=/gm)].map((m) => m[1]);
-	assert.equal(variables.length, 7, 'deploy/deploy.env.example no longer has seven variables');
+	assert.equal(variables.length, 12, 'deploy/deploy.env.example no longer has twelve variables');
 	for (const v of variables) {
 		assert.ok(hostConfig.includes(`| \`${v}\``), `${v} has no table row`);
 		assert.ok(hostConfig.includes(`- **\`${v}\`**`), `${v} has no description`);

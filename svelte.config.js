@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import adapterNode from '@sveltejs/adapter-node';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
-import { mdsvex } from 'mdsvex';
 import { parse } from 'yaml';
 import { analyticsOrigins } from './src/lib/skin/analytics.js';
 import { stageSkinAssets } from './src/lib/skin/assets.js';
@@ -106,7 +105,7 @@ const config = {
 			pollInterval: 90_000
 		}
 	},
-	preprocess: [mdsvex({ extensions: ['.md'] }), vitePreprocess()]
+	preprocess: [vitePreprocess()]
 };
 
 export default config;

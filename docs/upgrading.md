@@ -33,6 +33,12 @@ Within a minor or patch release:
 
 A major release's notes list every break and what replaces it. Read them before deploying one, and expect to edit your skin, your env file, or both.
 
+## Session cookie scope
+
+The release that made the session cookie host-only signs every member out once. The server stops reading the old cookie, which was scoped to `.<apex>` and sent to every host under it, and expires it on the first response to a browser that still presents it. It also stops honoring the session ids and gate passes issued under the old scope, whichever cookie name carries them, because any host under the apex may have seen them. Members sign in once more after the upgrade. Visitors to a deployment behind the [development gate](features.md#development-gate) enter the passphrase once more as well, for the same reason. Neither needs a Redis flush or a new `SITE_GATE_PASSWORD`: the old session records lapse at their TTL, and the old passes fail their signature check.
+
+An env file that sets `SESSION_COOKIE_NAME` needs the `__Host-` prefix on the value outside `pnpm dev`, or the app refuses to start naming the variable. See [Session cookie name](configuration.md#session-cookie-name-session_cookie_name).
+
 ## Enforcement
 
 Two checks keep the promise from resting on memory:

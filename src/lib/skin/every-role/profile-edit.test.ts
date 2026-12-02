@@ -78,8 +78,10 @@ mock.module('$lib/server/members', {
 			admin || (!!u && u.subject === m.identSubject)
 	}
 });
+mock.module('$lib/server/admin', { namedExports: { isAdmin: () => false } });
 mock.module('$lib/server/avatars', {
 	namedExports: {
+		avatarIdForOrCreate: async () => 'pub-1',
 		avatarIdFor: async () => null,
 		deleteAvatar: async () => {},
 		putAvatar: async (_e: string, b: Buffer) => {

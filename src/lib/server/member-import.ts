@@ -4,7 +4,13 @@
 // transaction; the decisions are import-core.ts's.
 
 import { randomUUID } from 'node:crypto';
-import { auditIn, diffFields, type AuditEntry } from './audit-core';
+import {
+	PLAN_TTL_MINUTES,
+	PRUNE_PLANS_SQL,
+	auditIn,
+	diffFields,
+	type AuditEntry
+} from './audit-core';
 import {
 	isMembersVisibleKey,
 	ownValue,
@@ -117,8 +123,6 @@ function storedKeys(roster: readonly RosterMember[]): Set<string> {
 // Preview
 // ---------------------------------------------------------------------------
 
-export const PLAN_TTL_MINUTES = 60;
-
 export type ImportSummary = {
 	diff: ImportDiff;
 	gate: RemovalGate;
@@ -149,10 +153,7 @@ export async function previewImport(
 	const summary = { diff, gate, digest, warnings: parsed.warnings };
 	if (gate.kind === 'refused') return { ok: true, planId: null, ...summary };
 
-	await client.query(
-		`DELETE FROM member_import_plan WHERE created_at < now() - make_interval(mins => $1)`,
-		[PLAN_TTL_MINUTES]
-	);
+	await client.query(PRUNE_PLANS_SQL, [PLAN_TTL_MINUTES]);
 	// The rows go in as one jsonb string holding their JSON, not as a jsonb
 	// array: jsonb normalizes what it parses (key order, 1e2 as 100), and apply
 	// must recompute the diff from the same values the digest was taken over.

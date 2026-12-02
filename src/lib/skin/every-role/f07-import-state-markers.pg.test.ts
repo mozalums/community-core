@@ -54,17 +54,22 @@ for (const channel of ['admin', 'cli'] as const) {
     const audit = (await pool.query("SELECT before, after, meta FROM audit_event WHERE run_id=$1 AND action='member.import-updated'", [result.runId])).rows[0];
     assert.deepEqual(audit, {before:{email:'<set>'},after:{email:'<empty>'},meta:{redacted:['email']}}, JSON.stringify({member,audit}));
   });
-  test(`every-role: ${channel} import joins the name column from both name fields, each read by JSON kind`, opts, async () => {
+  // Both name fields take text, so an array or object in either refuses the
+  // row (B41); text in both joins into the name column.
+  test(`every-role: ${channel} import refuses JSON kinds in the name fields and joins the name column from both as text`, opts, async () => {
     const g = await fixture(`every-role-name-${channel}`, '{"givenName":"Old"}');
-    const text = formatCsv([['Email','Given name','Family name'],[g.email,'json:[{"valueOf":"x"},1]','json:{"toString":1,"valueOf":{}}']]);
-    const result = await applyText(g, text, channel);
+    const refused = await applyText(g, formatCsv([['Email','Given name','Family name'],[g.email,'json:[{"valueOf":"x"},1]','json:{"toString":1,"valueOf":{}}']]), channel);
+    assert.equal(refused.ok, true, JSON.stringify(refused));
+    assert.equal(refused.changed ?? refused.diff.changed.length, 0);
+    assert.deepEqual((await pool.query('SELECT name, data FROM member WHERE group_id=$1', [g.id])).rows[0], { name: null, data: { givenName: 'Old' } });
+    const result = await applyText(g, formatCsv([['Email','Given name','Family name'],[g.email,'New','json:"Family"']]), channel);
     assert.equal(result.ok, true, JSON.stringify(result));
     const member = (await pool.query('SELECT name FROM member WHERE group_id=$1', [g.id])).rows[0];
-    assert.equal(member.name, '[object Object],1 [object Object]');
+    assert.equal(member.name, 'New Family');
     const audit = (await pool.query("SELECT before, after FROM audit_event WHERE run_id=$1 AND action='member.import-updated'", [result.runId])).rows[0];
     assert.deepEqual(audit, {
       before: { givenName: 'Old', familyName: '' },
-      after: { givenName: 'json:[{"valueOf":"x"},1]', familyName: 'json:{"toString":1,"valueOf":{}}' }
+      after: { givenName: 'New', familyName: 'Family' }
     });
   });
 }

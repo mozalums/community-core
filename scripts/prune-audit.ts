@@ -14,6 +14,7 @@ async function main() {
 	} else {
 		console.log(
 			`prune-audit: deleted ${r.deleted} row(s) in ${r.batches} batch(es) ` +
+				`and ${r.plans} expired import preview(s) ` +
 				`(retention ${cfg.retentionDays || 'forever'}d, authz ${cfg.retentionDaysAuthz || 'forever'}d)`
 		);
 	}

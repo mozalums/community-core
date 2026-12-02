@@ -11,6 +11,9 @@ const md = new MarkdownIt({
 	typographer: true,
 	breaks: false
 });
+// markdown-it 15 (linkify-it 6) stopped linking scheme-less hosts by default;
+// landing copy written before it relies on `www.example.com` becoming a link.
+md.linkify.set({ fuzzyLink: true });
 
 export type RenderOptions = {
 	// Shifts every heading down by this many levels (1 turns `#` into `<h2>`).

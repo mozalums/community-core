@@ -8,10 +8,17 @@ import { SESSION_TTL, sessionExpired } from './session-lifetime';
 import { GATE_COOKIE_NAME } from './site-gate';
 
 const PREFIX = (env.LOREM_REDIS_PREFIX || 'lorem-prod').replace(/:$/, '');
-const SESSION_PREFIX = `${PREFIX}:session:`;
-const REFRESH_PREFIX = `${PREFIX}:refresh:`;
-const REFRESH_LOCK_PREFIX = `${PREFIX}:refresh-lock:`;
-const USER_SESSIONS_PREFIX = `${PREFIX}:usersessions:`;
+// Every key holding or indexing a session id lives under one generation
+// segment. Sessions minted when the cookie was scoped to the whole apex sit
+// under the bare prefix, where any host under the apex may have read the id,
+// and nothing here reads them: a client that replays one of those ids under
+// the current cookie name finds no session. A future change that has to
+// disown every outstanding session moves this segment again.
+const SESSION_KEYSPACE = `${PREFIX}:host`;
+const SESSION_PREFIX = `${SESSION_KEYSPACE}:session:`;
+const REFRESH_PREFIX = `${SESSION_KEYSPACE}:refresh:`;
+const REFRESH_LOCK_PREFIX = `${SESSION_KEYSPACE}:refresh-lock:`;
+const USER_SESSIONS_PREFIX = `${SESSION_KEYSPACE}:usersessions:`;
 
 export { SESSION_TTL }; // decided in ./session-lifetime
 const REFRESH_LOCK_TTL = 30; // seconds
@@ -33,35 +40,53 @@ const RESERVED_COOKIE_NAMES: ReadonlyMap<string, string> = new Map([
 // separators.
 const COOKIE_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
+// Outside dev the session cookie is host-only and `__Host-` prefixed, so the
+// browser sends it to this host alone and refuses one of the same name that
+// another host under the apex tries to scope to the whole domain. Dev serves
+// plain http, where the cookie cannot be Secure and the prefix requires it.
+const HOST_PREFIX = '__Host-';
+
 /**
- * Reads SESSION_COOKIE_NAME. The cookie is scoped to the apex, so two
- * deployments under one apex that share a name are sent each other's cookie
- * and each looks a foreign id up in its own Redis.
+ * Reads SESSION_COOKIE_NAME. Outside dev a configured name must carry the
+ * `__Host-` prefix: a name without it is one only a cookie with a `Domain`
+ * attribute needs, and leaves this host open to a same-named cookie planted by
+ * any other host under the apex. In dev no prefix is accepted.
  *
  * Throws rather than falling back, as `parseGateConfig` does: a browser drops
  * a `Set-Cookie` it considers invalid without telling the server, so a bad
  * name would otherwise surface as sign-in looping with nothing in the log.
  *
  * Only an absent variable takes the default, and the value is never trimmed. A
- * blank or padded line in a second deployment's env file is a name somebody
- * meant to set, and repairing it to the default is the collision the variable
- * exists to prevent.
+ * blank or padded line in an env file is a name somebody meant to set, and
+ * repairing it to the default would hide the mistake.
  */
-export function parseSessionCookieName(env: Record<string, string | undefined>): string {
+export function parseSessionCookieName(
+	env: Record<string, string | undefined>,
+	isDev: boolean
+): string {
+	const fallback = isDev
+		? DEFAULT_SESSION_COOKIE_NAME
+		: `${HOST_PREFIX}${DEFAULT_SESSION_COOKIE_NAME}`;
 	const name = env.SESSION_COOKIE_NAME;
-	if (name === undefined) return DEFAULT_SESSION_COOKIE_NAME;
+	if (name === undefined) return fallback;
 	if (!COOKIE_TOKEN.test(name)) {
 		throw new Error(
-			`SESSION_COOKIE_NAME must be an RFC 6265 cookie token (letters, digits and !#$%&'*+-.^_\`|~, with no spaces or blank value), got ${JSON.stringify(name)}. Remove the variable to use '${DEFAULT_SESSION_COOKIE_NAME}'`
+			`SESSION_COOKIE_NAME must be an RFC 6265 cookie token (letters, digits and !#$%&'*+-.^_\`|~, with no spaces or blank value), got ${JSON.stringify(name)}. Remove the variable to use '${fallback}'`
 		);
 	}
-	// Browsers match the prefix without regard to case.
-	if (/^__Host-/i.test(name)) {
+	// Browsers match the prefixes without regard to case.
+	const prefixed = /^__(host|secure)-/i.test(name);
+	if (isDev && prefixed) {
 		throw new Error(
-			`SESSION_COOKIE_NAME must not begin with '__Host-': the session cookie carries a Domain attribute, which that prefix forbids, so browsers would drop it. Got '${name}'`
+			`SESSION_COOKIE_NAME must not begin with '__Host-' or '__Secure-' in dev: the dev session cookie is not Secure, which both prefixes require, so browsers would drop it. Got '${name}'`
 		);
 	}
-	const holder = RESERVED_COOKIE_NAMES.get(name);
+	if (!isDev && !name.startsWith(HOST_PREFIX)) {
+		throw new Error(
+			`SESSION_COOKIE_NAME must begin with '__Host-' outside dev: the session cookie is host-only, and a name without the prefix is one only a cookie with a Domain attribute needs. Got '${name}'${prefixed ? '' : `; try '${HOST_PREFIX}${name}'`}`
+		);
+	}
+	const holder = RESERVED_COOKIE_NAMES.get(isDev ? name : name.slice(HOST_PREFIX.length));
 	if (holder) {
 		throw new Error(
 			`SESSION_COOKIE_NAME must not be '${name}': ${holder} already uses that cookie name`
@@ -70,20 +95,41 @@ export function parseSessionCookieName(env: Record<string, string | undefined>):
 	return name;
 }
 
-export const SESSION_COOKIE_NAME = parseSessionCookieName(env);
+export const SESSION_COOKIE_NAME = parseSessionCookieName(env, dev);
+
+/**
+ * The session cookie earlier builds set outside dev: the same name without the
+ * prefix, scoped to `.<apex>`. Nothing reads it, and hooks.server.ts expires it
+ * wherever a browser still presents it, or the browser goes on sending a dead
+ * session id to every host under the apex. Absent in dev, whose cookie was
+ * always host-only, and for a configured name of `__Host-` alone, which leaves
+ * no name to have set.
+ */
+export const APEX_SESSION_COOKIE_NAME = dev
+	? null
+	: SESSION_COOKIE_NAME.slice(HOST_PREFIX.length) || null;
+
+// The attributes the apex-scoped cookies were set with. A deletion has to name
+// the same Domain, or the browser takes it for a different cookie.
+export const APEX_COOKIE_OPTIONS = {
+	path: '/',
+	httpOnly: true,
+	secure: true,
+	sameSite: 'lax' as const,
+	domain: `.${APP_APEX_DOMAIN}`
+};
 
 // A log or audit context keyed by the cookie's own name holds the session id.
 denyKey(SESSION_COOKIE_NAME);
+if (APEX_SESSION_COOKIE_NAME) denyKey(APEX_SESSION_COOKIE_NAME);
 
-// Scoped to the apex domain so every subdomain (moz.<apex>, www.<apex>) shares
-// the session. Deleting the cookie must use these same options — pass this
-// object to cookies.delete too, or the domain won't match and it survives.
+// No Domain attribute: the cookie goes back to the host that set it and no
+// other. Deleting it must pass these same options to cookies.delete.
 export const SESSION_COOKIE_OPTIONS = {
 	path: '/',
 	httpOnly: true,
 	secure: !dev,
-	sameSite: 'lax' as const,
-	...(dev ? {} : { domain: `.${APP_APEX_DOMAIN}` })
+	sameSite: 'lax' as const
 };
 
 export type SessionUser = {

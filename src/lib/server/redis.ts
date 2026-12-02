@@ -29,8 +29,13 @@ export type RedisLike = {
 	get(key: string): Promise<unknown>;
 	set(key: string, value: unknown, opts?: SetOptions): Promise<'OK' | null>;
 	del(...keys: string[]): Promise<unknown>;
-	incr(key: string): Promise<number>;
 	expire(key: string, seconds: number): Promise<unknown>;
+	/**
+	 * INCR plus EXPIRE NX in one MULTI: the count and its TTL land together or
+	 * not at all, and a key that somehow lost its TTL gets one back on the next
+	 * call. Needs Redis 7.0 for EXPIRE NX.
+	 */
+	incrExpire(key: string, seconds: number): Promise<number>;
 	sadd(key: string, ...members: string[]): Promise<unknown>;
 	smembers(key: string): Promise<string[]>;
 	getdel(key: string): Promise<unknown>;
@@ -106,11 +111,12 @@ function respBackend(url: string): RedisLike {
 			if (!keys.length) return 0;
 			return (await client()).del(keys);
 		},
-		async incr(key) {
-			return (await client()).incr(key);
-		},
 		async expire(key, seconds) {
 			return (await client()).expire(key, seconds);
+		},
+		async incrExpire(key, seconds) {
+			const [n] = await (await client()).multi().incr(key).expire(key, seconds, 'NX').exec();
+			return Number(n);
 		},
 		async sadd(key, ...members) {
 			return (await client()).sAdd(key, members);
@@ -134,8 +140,19 @@ function upstashBackend(url: string | undefined, token: string | undefined): Red
 	}
 	// The Upstash client covers every operation in RedisLike but its generic
 	// signatures do not line up structurally. This cast is the seam, and the
-	// reason RedisLike lists only what the app calls.
-	return new Redis({ url: url!, token: token! }) as unknown as RedisLike;
+	// reason RedisLike lists only what the app calls. incrExpire is the one
+	// operation Upstash has no single method for, so it is attached here.
+	const upstash = new Redis({ url: url!, token: token! });
+	return Object.assign(upstash as unknown as RedisLike, {
+		async incrExpire(key: string, seconds: number) {
+			const [n] = await upstash
+				.multi()
+				.incr(key)
+				.expire(key, seconds, 'NX')
+				.exec<[number, 0 | 1]>();
+			return n;
+		}
+	});
 }
 
 // REDIS_URL wins. Setting it is an explicit statement that this deployment runs

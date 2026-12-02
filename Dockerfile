@@ -1,5 +1,7 @@
 # Must match .nvmrc and engines.node — scripts/check-node-pin.ts fails the gate
-# if they drift.
+# if they drift. Each node FROM also carries a digest, and a digest wins over
+# the tag: change the major without re-pinning and the build still runs the old
+# one.
 ARG NODE_VERSION=22
 
 # The skin compiled into this image, as a named build context:
@@ -11,7 +13,7 @@ ARG NODE_VERSION=22
 FROM scratch AS skin
 COPY skin/default/ /
 
-FROM node:${NODE_VERSION}-slim AS build
+FROM node:${NODE_VERSION}-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build
 RUN corepack enable && corepack prepare pnpm@10.6.3 --activate
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
@@ -29,13 +31,13 @@ COPY --from=skin /copy/ skin/copy/
 COPY --from=skin /static/ skin/static/
 RUN pnpm run build
 
-FROM node:${NODE_VERSION}-slim AS prod_deps
+FROM node:${NODE_VERSION}-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS prod_deps
 RUN corepack enable && corepack prepare pnpm@10.6.3 --activate
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 RUN pnpm install --frozen-lockfile --prod
 
-FROM node:${NODE_VERSION}-slim
+FROM node:${NODE_VERSION}-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 # Baked rather than passed at run time: the point is to prove which commit built
 # this image, and a value the container reads at startup could say anything.
 # `unknown` when nobody supplied one, which is every local build.

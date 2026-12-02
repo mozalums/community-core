@@ -1,0 +1,21 @@
+[Unit]
+Description=Docker for this account (rootless)
+StartLimitIntervalSec=60s
+StartLimitBurst=3
+
+[Service]
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/lib/lorem-host/dockerd-rootless
+Type=notify
+NotifyAccess=all
+Delegate=yes
+KillMode=mixed
+TimeoutStartSec=0
+Restart=always
+RestartSec=2
+LimitNOFILE=infinity
+LimitNPROC=infinity
+TasksMax=infinity
+
+[Install]
+WantedBy=default.target

@@ -3,9 +3,10 @@
 // send today, whatever comes next tomorrow. One counter shape, one place to
 // change it.
 //
-// INCR then EXPIRE on the write that created the key: the window is fixed
-// rather than rolling, so a caller straddling a boundary can spend up to 2x max
-// before the ceiling bites. Accepted deliberately — these caps bound cost and
+// INCR and EXPIRE NX in one MULTI: two separate calls let a crash or dropped
+// connection between them leave a counter with no TTL, refusing its key until
+// someone deletes it by hand. The window is fixed rather than rolling, so a
+// caller straddling a boundary can spend up to 2x max before the ceiling bites. Accepted deliberately — these caps bound cost and
 // sender reputation, not correctness, and a rolling window costs a sorted set
 // and a ZREMRANGEBYSCORE per caller to buy an exactness nothing here needs.
 
@@ -37,7 +38,5 @@ export async function rateLimited(
 	max: number,
 	windowSeconds: number
 ): Promise<boolean> {
-	const n = await redis.incr(key);
-	if (n === 1) await redis.expire(key, windowSeconds);
-	return n > max;
+	return (await redis.incrExpire(key, windowSeconds)) > max;
 }

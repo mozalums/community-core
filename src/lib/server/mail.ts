@@ -12,9 +12,6 @@
 
 import crypto from 'node:crypto';
 
-import Mailgun from 'mailgun.js';
-import formData from 'form-data';
-
 import { APP_APEX_DOMAIN } from '$lib/site';
 import { env } from '$env/dynamic/private';
 import { log } from '$lib/server/log';
@@ -88,14 +85,21 @@ async function sendViaSmtp(msg: MailMessage): Promise<void> {
 
 // --------------------------------------------------------- retiring transport
 
-const mailgun = new Mailgun(formData);
-let mg: ReturnType<typeof mailgun.client> | null = null;
+type MailgunClient = ReturnType<InstanceType<typeof import('mailgun.js').default>['client']>;
+let mg: MailgunClient | null = null;
 
-function mailgunClient(): ReturnType<typeof mailgun.client> {
+// Loaded on the first Mailgun send, never at module load: mailgun.js pulls in
+// axios and its HTTP stack, and a deployment on SMTP should carry none of that
+// in its running process.
+async function mailgunClient(): Promise<MailgunClient> {
 	if (mg) return mg;
 	const key = env.MAILGUN_PRIVATE;
 	if (!key) throw new Error('MAILGUN_PRIVATE unset');
-	mg = mailgun.client({ username: 'api', key });
+	const [{ default: Mailgun }, { default: formData }] = await Promise.all([
+		import('mailgun.js'),
+		import('form-data')
+	]);
+	mg = new Mailgun(formData).client({ username: 'api', key });
 	return mg;
 }
 
@@ -145,7 +149,9 @@ async function sendViaMailgun(msg: MailMessage): Promise<void> {
 	// has to be spelled out at each construction rather than merged in
 	// conditionally — a text-only message with `html: undefined` is a different
 	// member of that union, not the same one with a hole.
-	await mailgunClient().messages.create(
+	await (
+		await mailgunClient()
+	).messages.create(
 		domain,
 		msg.html && msg.text
 			? { ...common, html: msg.html, text: msg.text }

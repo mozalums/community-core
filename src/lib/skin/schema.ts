@@ -147,6 +147,17 @@ export const NO_TEXT_CONTROL_ROLES: readonly (typeof FIELD_ROLES)[number][] = [
 	'retired'
 ];
 
+// What a seeded cast member is for. `member` is an ordinary directory entry;
+// each other role is one situation a tester needs a persona in.
+export const CAST_ROLES = [
+	'member',
+	'full-profile',
+	'minimal-profile',
+	'private-profile',
+	'pending-request',
+	'non-member'
+] as const;
+
 // The member row's typed columns, derived from the fields that name one.
 export const PROMOTED_COLUMNS = ['email', 'name', 'city'] as const;
 
@@ -202,6 +213,21 @@ export const SKIN_SCHEMA = object({
 			passkeys: optional(boolean())
 		})
 	),
+	// Words this community keeps from members on top of core's reserved list.
+	// Spelled as a username would be, so a word that could never be typed is
+	// refused here instead of reserving nothing.
+	usernames: optional(
+		object({
+			reserved: optional(
+				list(
+					string({
+						pattern: /^[a-z0-9]+(-[a-z0-9]+)*$/,
+						expect: 'a lowercase username (a-z, 0-9, single hyphens between them)'
+					})
+				)
+			)
+		})
+	),
 	fields: list(
 		object({
 			key: string({
@@ -236,10 +262,29 @@ export const SKIN_SCHEMA = object({
 				)
 			)
 		})
+	),
+	// A dev deployment's seeded cast, replacing core's (src/lib/server/personas.ts).
+	// Every address is on example.test, which no real mailbox can hold: a dev
+	// inbox turns an address here into an identity any tester can sign in as.
+	personas: optional(
+		list(
+			object({
+				email: string({
+					pattern: /^[a-z0-9]+(-[a-z0-9]+)*@example\.test$/,
+					expect: 'an address on example.test whose local part is a lowercase username'
+				}),
+				given: string(),
+				family: string(),
+				known_for: string(),
+				decade: string({ pattern: /^\d{3}0s$/, expect: 'a decade like 1990s' }),
+				role: optional(oneOf(CAST_ROLES))
+			})
+		)
 	)
 });
 
 export type Skin = Infer<typeof SKIN_SCHEMA>;
+export type SkinPersona = NonNullable<Skin['personas']>[number];
 export type SkinField = Skin['fields'][number];
 
 // The two ways a skin names a member: one whole-name field, or a given and a

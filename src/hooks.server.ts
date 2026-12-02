@@ -3,7 +3,6 @@ import { env } from '$env/dynamic/private';
 import { sequence } from '@sveltejs/kit/hooks';
 import { redirect } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit';
-import { APP_APEX_DOMAIN } from '$lib/site';
 import { GROUP_GATED_ROUTE } from '$lib/group-nav';
 import { log } from '$lib/server/log';
 import { assertSkinAtBoot } from '$lib/skin/load';
@@ -14,13 +13,16 @@ import { ensureSchema } from '$lib/server/schema';
 import { startAuditPruner } from '$lib/server/audit';
 import { securityHeaders } from '$lib/server/security-headers';
 import {
+	APEX_COOKIE_OPTIONS,
+	APEX_SESSION_COOKIE_NAME,
 	RETIRED_COOKIE_NAMES,
 	SESSION_COOKIE_NAME,
 	SESSION_COOKIE_OPTIONS,
 	getSession,
 	type SessionData
 } from '$lib/server/session-store';
-import { createSiteGate, parseGateConfig } from '$lib/server/site-gate';
+import { GATE_COOKIE_NAME, createSiteGate, parseGateConfig } from '$lib/server/site-gate';
+import { APP_BASE_URL } from '$lib/site';
 
 function setLocalsSession(event: Parameters<Handle>[0]['event'], session: SessionData | null) {
 	if (!session) {
@@ -49,13 +51,24 @@ const RETIRED_COOKIE_OPTIONS = {
 	secure: !dev
 } as const;
 
+// Earlier builds scoped the session and gate cookies to `.<apex>`, so every
+// host under it was sent them. This build reads neither name; a browser still
+// presenting one is sent an expiry carrying the old Domain, the only deletion
+// it matches. The gate's name is fixed, so its expiry does not wait on the
+// session having had an earlier name. Dev still sets the gate under its own
+// name and never scoped either one.
+const APEX_SCOPED_COOKIE_NAMES = dev
+	? []
+	: [GATE_COOKIE_NAME, ...(APEX_SESSION_COOKIE_NAME ? [APEX_SESSION_COOKIE_NAME] : [])];
+
 const expireRetiredCookies: Handle = async ({ event, resolve }) => {
 	const held = RETIRED_COOKIE_NAMES.filter((name) => event.cookies.get(name) !== undefined);
+	const apexHeld = APEX_SCOPED_COOKIE_NAMES.filter((name) => event.cookies.get(name) !== undefined);
 	for (const name of held) event.cookies.delete(name, RETIRED_COOKIE_OPTIONS);
+	for (const name of apexHeld) event.cookies.delete(name, APEX_COOKIE_OPTIONS);
 	const response = await resolve(event);
-	const sent = new Set(
-		response.headers.getSetCookie().map((line) => line.slice(0, line.indexOf('=')))
-	);
+	const lines = response.headers.getSetCookie();
+	const sent = new Set(lines.map((line) => line.slice(0, line.indexOf('='))));
 	for (const name of held) {
 		if (sent.has(name)) continue;
 		response.headers.append(
@@ -63,7 +76,65 @@ const expireRetiredCookies: Handle = async ({ event, resolve }) => {
 			`${name}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict${dev ? '' : '; Secure'}`
 		);
 	}
+	for (const name of apexHeld) {
+		if (lines.some((line) => line.startsWith(`${name}=`) && /;\s*Domain=/i.test(line))) continue;
+		response.headers.append(
+			'set-cookie',
+			`${name}=; Domain=${APEX_COOKIE_OPTIONS.domain}; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax`
+		);
+	}
 	return response;
+};
+
+// SvelteKit compares `Origin` only on form content types, so a JSON or
+// untyped POST from any other origin, a sibling subdomain included, reached its
+// handler on `SameSite=Lax` alone, and Lax treats every `*.<apex>` host as the
+// same site. This compares every unsafe method, whatever its body.
+//
+// The origin compared against is the configured one, never the request's
+// `Host`: a client that forges `Host` must not be able to make its own origin
+// match, under `vite dev` included. ORIGIN goes through adapter-node's own
+// parse (`parse_origin`: trim, then `URL.origin`), so `:443` or an uppercase
+// host names the origin the adapter serves rather than a string no browser
+// sends; a value the adapter would refuse matches nothing. With ORIGIN unset,
+// `vite dev` trusts the address vite.config.ts pins it to, and everything else
+// the canonical www URL.
+//
+// A request carrying neither header is not a browser's, and holds no cookie a
+// browser would have attached for it.
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const SAME_SITE_FETCH = new Set(['same-origin', 'none']);
+const DEV_SERVER_ORIGIN = 'http://localhost:5870';
+
+function trustedOrigin(): string | null {
+	const configured = env.ORIGIN?.trim();
+	if (!configured) return dev ? DEV_SERVER_ORIGIN : new URL(APP_BASE_URL).origin;
+	try {
+		const url = new URL(configured);
+		return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : null;
+	} catch {
+		return null;
+	}
+}
+
+const originCheck: Handle = async ({ event, resolve }) => {
+	if (SAFE_METHODS.has(event.request.method)) return resolve(event);
+	const origin = event.request.headers.get('origin');
+	const fetchSite = event.request.headers.get('sec-fetch-site');
+	const refused =
+		origin !== null
+			? origin !== trustedOrigin()
+			: fetchSite !== null && !SAME_SITE_FETCH.has(fetchSite);
+	if (!refused) return resolve(event);
+	log.warn('security.origin-refused', {
+		path: event.url.pathname,
+		origin,
+		secFetchSite: fetchSite
+	});
+	return new Response('Cross-site request refused', {
+		status: 403,
+		headers: { 'content-type': 'text/plain; charset=utf-8' }
+	});
 };
 
 // Loads the session from Redis (keyed by the `SESSION_COOKIE_NAME` cookie) and stashes it
@@ -251,21 +322,20 @@ void ensureSchema();
 startAuditPruner();
 
 // Parsed at module load, so a deployment that meant to be gated and mistyped
-// SITE_GATE fails to start instead of coming up open. Cookie options mirror
-// SESSION_COOKIE_OPTIONS: apex-scoped in production so one entry covers www and
-// the redirect hosts, host-only in dev where there is no apex to share.
-const siteGate = createSiteGate(parseGateConfig(env), {
-	secure: !dev,
-	domain: dev ? undefined : `.${APP_APEX_DOMAIN}`
-});
+// SITE_GATE fails to start instead of coming up open. Host-only, like the
+// session cookie.
+const siteGate = createSiteGate(parseGateConfig(env), { secure: !dev });
 
 // securityHeaders runs outermost so its response phase runs last and its values
 // are the ones on the wire. It is the only unconditional handler here: a
 // redirect *thrown* by `authorization` below unwinds past it and reaches the
 // client bare, which is why the headers are proven on responses rather than
 // assumed (src/lib/server/security-headers.test.ts).
-// expireRetiredCookies sits ahead of siteGate so a gated visitor still loses the
-// retired cookies; it reads only the request's own cookie header.
+// expireRetiredCookies wraps originCheck and siteGate so a refused or gated
+// visitor still loses the retired and apex cookies on that same response; it
+// reads only the request's own cookie header and resolves no session.
+// originCheck follows, ahead of every hook that reads a session or a store, so
+// a refused request costs nothing and its 403 still carries the header baseline.
 // siteGate sits before everything else that remains: it
 // returns its responses rather than throwing, so they still collect the header
 // baseline on the way out, and short-circuiting above sessionLoader means a
@@ -273,6 +343,7 @@ const siteGate = createSiteGate(parseGateConfig(env), {
 export const handle: Handle = sequence(
 	securityHeaders,
 	expireRetiredCookies,
+	originCheck,
 	siteGate,
 	staticCache,
 	noStoreGated,

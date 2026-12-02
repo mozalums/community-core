@@ -52,7 +52,7 @@ export type Authority = { admin: boolean };
 
 export class MemberWriteError extends Error {
 	constructor(
-		readonly status: 400 | 403 | 404 | 409,
+		readonly status: 400 | 403 | 404 | 409 | 429,
 		message: string,
 		// The field the refusal is about, so a form can show it beside that control.
 		readonly field?: string
@@ -600,8 +600,10 @@ export async function hardPurgeMemberIn(client: Client, r: RemoveInput): Promise
 // it orders against saves and imports the way they order against each other,
 // and two moves cannot deadlock. Then the identity lock, exclusively: every
 // write that claims an address holds it shared (migration 21's triggers), so
-// from here until commit no row anywhere can take or join an address.
-const IDENTITY_MOVE_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('identity-claim', 0))`;
+// from here until commit no row anywhere can take or join an address. Anything
+// that acts on "this address is in no other group" holds it the same way, from
+// before it asks until it commits.
+export const IDENTITY_CLAIM_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('identity-claim', 0))`;
 export async function lockMembersIn(
 	client: Client,
 	memberIds: readonly string[]
@@ -611,7 +613,7 @@ export async function lockMembersIn(
 		[memberIds]
 	);
 	for (const g of groups) await client.query(GROUP_LOCK_SQL, [g.group_id]);
-	await client.query(IDENTITY_MOVE_LOCK_SQL);
+	await client.query(IDENTITY_CLAIM_LOCK_SQL);
 	const { rows } = await client.query<{ id: string; group_id: string; email: string }>(
 		`SELECT id, group_id, email::text AS email FROM member
 		  WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
@@ -640,6 +642,32 @@ export async function setAddressIn(
 }
 
 const usernameTaken = (field: string) => new MemberWriteError(409, 'that username is taken', field);
+
+// How many given-up names one member keeps reserved. A rename past it frees the
+// oldest, so scripted renames cannot park names without bound.
+export const MAX_RETIRED_USERNAMES = 3;
+
+// Frees every retired name past MAX_RETIRED_USERNAMES, newest kept, for one
+// member or (memberId null) for everyone. Ties on retired_at break by name, so
+// which name goes is stable. The caller holds the member-write lock of every
+// group it touches.
+export async function releaseRetiredPastCapIn(
+	client: Client,
+	memberId: string | null
+): Promise<{ group_id: string; member_id: string; username: string }[]> {
+	const { rows } = await client.query<{ group_id: string; member_id: string; username: string }>(
+		`DELETE FROM member_username_retired r
+		  USING (SELECT group_id, username,
+		                row_number() OVER (PARTITION BY group_id, member_id
+		                                   ORDER BY retired_at DESC, username DESC) AS n
+		           FROM member_username_retired
+		          WHERE $1::uuid IS NULL OR member_id = $1::uuid) x
+		  WHERE r.group_id = x.group_id AND r.username = x.username AND x.n > $2
+		  RETURNING r.group_id, r.member_id, r.username::text AS username`,
+		[memberId, MAX_RETIRED_USERNAMES]
+	);
+	return rows;
+}
 
 // Set, change or clear a member's username on the caller's transaction. `next`
 // has already passed checkUsername (usernames.ts), or is null to clear. Every
@@ -702,6 +730,7 @@ export async function setUsernameIn(
 			[u.group.id, old, u.memberId]
 		);
 	}
+	const freed = await releaseRetiredPastCapIn(client, u.memberId);
 	await auditIn(client, {
 		...u.actor,
 		category: 'data',
@@ -713,7 +742,7 @@ export async function setUsernameIn(
 		targetId: u.memberId,
 		before: { username: old },
 		after: { username: next },
-		meta: {}
+		meta: freed.length ? { releasedUsernames: freed.map((r) => r.username) } : {}
 	});
 	return true;
 }

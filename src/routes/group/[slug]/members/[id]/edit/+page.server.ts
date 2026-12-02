@@ -246,10 +246,11 @@ export const actions: Actions = {
 			});
 		}
 
-		// Own profile → clear the cookie and land signed-out on the group's
-		// landing. (An admin removing someone else stays signed in.)
+		// Own profile → land on the group's landing, signed out unless another
+		// group still holds the address. (An admin removing someone else stays
+		// signed in.)
 		if (outcome.self) {
-			cookies.delete(SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS);
+			if (outcome.signedOut) cookies.delete(SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS);
 			throw redirect(303, groupBase(url.pathname, params.slug) || '/');
 		}
 		throw redirect(303, `${groupBase(url.pathname, params.slug)}/members`);

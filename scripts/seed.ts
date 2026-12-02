@@ -1,9 +1,42 @@
 // Dev seed: the skin's default group + a handful of invented sample members +
 // the superadmin (from ADMIN_SUBJECTS) as a group_admin. Idempotent —
-// re-running upserts. Usage: pnpm seed
+// re-running upserts.
+//
+//   pnpm seed                 group, sample members, ADMIN_SUBJECTS as group admins
+//   pnpm seed --personas      and the @example.test login accounts and cast,
+//                             the cast from the skin's `personas` when it has one
+//   pnpm seed --reset         empty every table first, then all of the above;
+//                             refused unless LOREM_ENVIRONMENT=dev
+import { recordPrivateValuesFrom } from '../src/lib/server/audit-core';
 import { migrateGated } from '../src/lib/server/migrations';
+import {
+	assertResetAllowed,
+	personaAdminSubjects,
+	personasFor,
+	resetDataIn,
+	seedPersonasIn
+} from '../src/lib/server/personas';
 import { currentSkin } from '../src/lib/skin/load';
 import { scriptPool } from './db';
+
+const USAGE = 'usage: seed [--personas] [--reset]';
+const args = process.argv.slice(2);
+for (const a of args) {
+	if (a !== '--personas' && a !== '--reset') {
+		console.error(`[seed] unknown argument ${JSON.stringify(a)}\n${USAGE}`);
+		process.exit(2);
+	}
+}
+const reset = args.includes('--reset');
+const personas = reset || args.includes('--personas');
+if (reset) {
+	try {
+		assertResetAllowed(process.env);
+	} catch (e) {
+		console.error(`[seed] ${(e as Error).message}`);
+		process.exit(3);
+	}
+}
 
 const pool = scriptPool();
 
@@ -47,7 +80,15 @@ function linksData(links: { site: string; handle: string }[]): Record<string, un
 }
 
 async function main() {
+	// Resolved before anything is written, so a table the seed refuses leaves
+	// the database as it was rather than emptied by --reset.
+	const table = personas ? personasFor(currentSkin().skin) : [];
 	await migrateGated(pool, process.env.LOREM_WRITERS_STOPPED);
+
+	if (reset) {
+		const emptied = await withClient((c) => resetDataIn(c));
+		console.log(`reset: emptied ${emptied.length} tables`);
+	}
 
 	const { site } = currentSkin().skin;
 	const landingMd = [`# ${site.name}`, '', "A place to see what's happening here.", ''].join('\n');
@@ -94,6 +135,39 @@ async function main() {
 			? `group_admin seeded: ${admins.join(', ')}`
 			: 'group_admin: none (ADMIN_SUBJECTS empty) — superadmin still works via env'
 	);
+
+	if (!personas) return;
+	await withClient((c) =>
+		seedPersonasIn(
+			c,
+			{ id: groupId, slug: site.default_group },
+			{ recordPrivateValues: recordPrivateValuesFrom(process.env) },
+			table
+		)
+	);
+	for (const p of table) console.log(`persona ${p.role}: ${p.email}`);
+	const missing = personaAdminSubjects().filter((s) => !admins.includes(s));
+	if (missing.length) {
+		console.warn(
+			`[seed] ADMIN_SUBJECTS lacks ${missing.join(', ')}: the admin login account is a group ` +
+				'admin but no superadmin until the app runs with it listed.'
+		);
+	}
+}
+
+async function withClient<T>(fn: (c: import('pg').PoolClient) => Promise<T>): Promise<T> {
+	const client = await pool.connect();
+	try {
+		await client.query('BEGIN');
+		const out = await fn(client);
+		await client.query('COMMIT');
+		return out;
+	} catch (e) {
+		await client.query('ROLLBACK').catch(() => {});
+		throw e;
+	} finally {
+		client.release();
+	}
 }
 
 main()

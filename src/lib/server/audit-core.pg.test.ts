@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
-import { auditIn, pruneAudit, type AuditConfig } from './audit-core';
+import { auditIn, PLAN_TTL_MINUTES, pruneAudit, type AuditConfig } from './audit-core';
 import { migrate } from './migrations';
 
 // The SQL half of audit-core.test.ts, against a real Postgres: the stubs there
@@ -136,5 +136,37 @@ test('pg: a second pruner skips while the first holds the lock', opts, async () 
 	} finally {
 		await holder.query('SELECT pg_advisory_unlock(4607002)');
 		holder.release();
+	}
+});
+
+test('pg: the prune deletes an expired import plan and keeps an unexpired one', opts, async () => {
+	await pool.query(`DELETE FROM "group" WHERE slug = 'plan-prune-pg-test'`);
+	const g = await pool.query<{ id: string }>(
+		`INSERT INTO "group"(slug, name) VALUES ('plan-prune-pg-test', 'x') RETURNING id`
+	);
+	const plan = async (minutesAgo: number) =>
+		(
+			await pool.query<{ id: string }>(
+				`INSERT INTO member_import_plan (group_id, created_by, mode, keys, rows, digest, created_at)
+				 VALUES ($1, 'admin', 'merge', '[]', '"[]"', 'd', now() - make_interval(mins => $2))
+				 RETURNING id`,
+				[g.rows[0].id, minutesAgo]
+			)
+		).rows[0].id;
+	try {
+		const expired = await plan(PLAN_TTL_MINUTES + 1);
+		const fresh = await plan(PLAN_TTL_MINUTES - 1);
+		const r = await pruneAudit(pool, { ...CFG, retentionDays: 0, retentionDaysAuthz: 0 });
+		assert.equal(r.skipped, false);
+		const left = await pool.query<{ id: string }>(
+			`SELECT id FROM member_import_plan WHERE id = ANY($1::uuid[])`,
+			[[expired, fresh]]
+		);
+		assert.deepEqual(
+			left.rows.map((x) => x.id),
+			[fresh]
+		);
+	} finally {
+		await pool.query(`DELETE FROM "group" WHERE id = $1`, [g.rows[0].id]);
 	}
 });

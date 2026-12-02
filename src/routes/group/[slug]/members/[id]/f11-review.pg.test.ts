@@ -51,8 +51,10 @@ mock.module('$lib/server/groups', {
 mock.module('$lib/server/log', {
 	namedExports: { log: { debug() {}, info() {}, warn() {}, error() {} } }
 });
+mock.module('$lib/server/admin', { namedExports: { isAdmin: () => false } });
 mock.module('$lib/server/avatars', {
 	namedExports: {
+		avatarIdForOrCreate: async () => 'pub-1',
 		emailMd5: (s: string) => s,
 		ensureAvatarRows: async () => new Map(),
 		avatarIdFor: async () => null,
@@ -93,7 +95,10 @@ const user = (email: string) => ({
 	name: email,
 	image: ''
 });
-const ADA = user('ada@example.org');
+// An address no other database test seeds: the removal under test cleans up
+// the photo only when no other group holds the address, and the other files
+// run beside this one against the same database.
+const ADA = user('ada@f11-review.example.org');
 const BOB = user('bob@example.org');
 let adaId = '';
 let bobId = '';

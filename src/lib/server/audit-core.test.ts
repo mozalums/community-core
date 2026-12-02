@@ -11,7 +11,9 @@ import {
 	EMPTY,
 	groupByRun,
 	parseAuditConfig,
+	PLAN_TTL_MINUTES,
 	pruneAudit,
+	PRUNE_PLANS_SQL,
 	pruneParams,
 	PRUNE_SQL,
 	schedulePrune,
@@ -573,4 +575,85 @@ test('an unparseable retention setting does not silence the private-values warni
 		b.lines.map((l) => l.msg),
 		['audit.private-values.ENABLED', 'audit.config-invalid']
 	);
+});
+
+// ---------------------------------------------------------------------------
+// B42: an abandoned import preview is pruned
+// ---------------------------------------------------------------------------
+
+function planPool(opts: { locked?: boolean; plans?: number } = {}) {
+	const calls: { text: string; values: unknown[] }[] = [];
+	const client = {
+		query: async (text: string, values: unknown[] = []) => {
+			calls.push({ text, values });
+			if (/pg_try_advisory_lock/.test(text)) return { rows: [{ ok: !opts.locked }], rowCount: 1 };
+			if (text === PRUNE_PLANS_SQL) return { rows: [], rowCount: opts.plans ?? 0 };
+			return { rows: [], rowCount: 0 };
+		},
+		release: () => {}
+	};
+	return { pool: { connect: async () => client } as unknown as pg.Pool, calls };
+}
+
+test('the prune deletes expired import plans under its lock, even when audit rows are kept forever', async () => {
+	for (const cfg of [CFG, { ...CFG, retentionDays: 0, retentionDaysAuthz: 0 }]) {
+		const p = planPool({ plans: 3 });
+		const r = await pruneAudit(p.pool, cfg, { now: NOW });
+		assert.equal(r.plans, 3);
+		const order = p.calls.map((c) =>
+			/pg_try_advisory_lock/.test(c.text)
+				? 'lock'
+				: /pg_advisory_unlock/.test(c.text)
+					? 'unlock'
+					: c.text === PRUNE_PLANS_SQL
+						? 'plans'
+						: 'audit'
+		);
+		assert.equal(order[0], 'lock');
+		assert.equal(order.at(-1), 'unlock');
+		assert.equal(order.filter((o) => o === 'plans').length, 1);
+		assert.deepEqual(p.calls.find((c) => c.text === PRUNE_PLANS_SQL)?.values, [PLAN_TTL_MINUTES]);
+	}
+});
+
+test('a replica that loses the prune lock deletes no import plan', async () => {
+	const p = planPool({ locked: true, plans: 3 });
+	const r = await pruneAudit(p.pool, CFG, { now: NOW });
+	assert.equal(r.skipped, true);
+	assert.equal(r.plans, 0);
+	assert.ok(!p.calls.some((c) => c.text === PRUNE_PLANS_SQL));
+});
+
+test('the scheduled prune logs how many import plans it removed', async () => {
+	const p = planPool({ plans: 2 });
+	const lines: { msg: string; ctx: Record<string, unknown> }[] = [];
+	const at = (msg: string, ctx: Record<string, unknown>) => void lines.push({ msg, ctx });
+	let run: (() => Promise<void>) | undefined;
+	startPruner(p.pool, {}, { debug: at, info: at, error: at }, ((fn: () => Promise<void>) => {
+		run = fn;
+		return { timers: [], stop() {} };
+	}) as unknown as typeof schedulePrune);
+	await run?.();
+	const done = lines.find((l) => l.msg === 'audit.prune.done');
+	assert.equal(done?.ctx.plans, 2);
+	assert.match(src('../../../scripts/prune-audit.ts'), /\$\{r\.plans\} expired import preview/);
+});
+
+test('the import plan TTL is the one constant the read check and the prune share', () => {
+	const code = src('./member-import.ts');
+	assert.match(code, /import \{[^}]*\bPLAN_TTL_MINUTES\b[^}]*\} from '\.\/audit-core'/);
+	assert.doesNotMatch(code, /PLAN_TTL_MINUTES\s*=/, 'member-import.ts defines a TTL of its own');
+	assert.match(code, /client\.query\(PRUNE_PLANS_SQL, \[PLAN_TTL_MINUTES\]\)/);
+	const read = code.slice(code.indexOf('export async function applyImportPlan'));
+	assert.match(read, /created_at >= now\(\) - make_interval\(mins => \$4\)`,\s*\[[^\]]*PLAN_TTL_MINUTES\]/);
+	assert.match(PRUNE_PLANS_SQL, /created_at < now\(\) - make_interval\(mins => \$1\)/);
+});
+
+test('docs/operations.md states how long an unapplied import preview is kept', () => {
+	const ops = src('../../../docs/operations.md');
+	const at = ops.indexOf('### Import previews');
+	assert.ok(at > 0, 'docs/operations.md has no "Import previews" retention section');
+	const section = ops.slice(at, ops.indexOf('\n## ', at));
+	assert.match(section, new RegExp(`${PLAN_TTL_MINUTES} minutes`));
+	assert.match(section, /six hours/);
 });

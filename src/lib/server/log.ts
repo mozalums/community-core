@@ -1,4 +1,4 @@
-import { redactRecord } from './redact';
+import { redactRecord, redactText } from './redact';
 
 type Level = 'debug' | 'info' | 'warn' | 'error';
 
@@ -11,7 +11,7 @@ function flatten(ctx?: Record<string, unknown>): Record<string, unknown> {
 
 function emit(level: Level, msg: string, ctx?: Record<string, unknown>): void {
 	if (LEVELS[level] < minLevel) return;
-	const entry = { ts: new Date().toISOString(), level, msg, ...flatten(ctx) };
+	const entry = { ts: new Date().toISOString(), level, msg: redactText(msg), ...flatten(ctx) };
 	const line = JSON.stringify(entry);
 	if (level === 'error' || level === 'warn') console.error(line);
 	else console.log(line);

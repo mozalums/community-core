@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { resolve } from 'node:path';
 import { mock, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { isHttpError } from '@sveltejs/kit';
+import { isoCBOR } from '@simplewebauthn/server/helpers';
+import { launchChromium } from '../../../scripts/chromium';
 import { MIGRATIONS } from './migrations';
 
 // Passkey registration and sign-in through the real routes, the real
@@ -58,7 +60,7 @@ const redis = {
 		return v;
 	},
 	del: async (...ks: string[]) => ks.forEach((k) => kv.delete(k)),
-	incr: async (k: string) => {
+	incrExpire: async (k: string) => {
 		const n = Number(kv.get(k) ?? 0) + 1;
 		kv.set(k, n);
 		return n;
@@ -307,7 +309,7 @@ test('F8 R2: a fresh session registers the recorded attestation under the member
 	assert.equal(ttl.get(key), 300, 'challenge TTL is five minutes');
 	assert.equal(options.rp.id, fixture.rpID, 'rpID is the apex');
 	assert.equal(options.authenticatorSelection.residentKey, 'required');
-	assert.equal(options.authenticatorSelection.userVerification, 'preferred');
+	assert.equal(options.authenticatorSelection.userVerification, 'required');
 
 	const res = await register_('sid-1', '  Laptop  ');
 	assert.equal(res.status, 200, JSON.stringify(await res.clone().json()));
@@ -380,11 +382,11 @@ test('F8 R3: the recorded assertion signs in as the member, through the magic-li
 	assert.equal(res.status, 200, JSON.stringify(body));
 	assert.deepEqual(body, { redirect: '/members' });
 
-	const sessionId = set.community_session;
+	const sessionId = set['__Host-community_session'];
 	assert.ok(sessionId, 'no session cookie');
-	const session = kv.get(`${PREFIX}:session:${sessionId}`) as { user: { subject: string } };
+	const session = kv.get(`${PREFIX}:host:session:${sessionId}`) as { user: { subject: string } };
 	assert.equal(session.user.subject, `email:${member.email}`);
-	assert.ok(sets.get(`${PREFIX}:usersessions:email:${member.email}`)?.has(sessionId));
+	assert.ok(sets.get(`${PREFIX}:host:usersessions:email:${member.email}`)?.has(sessionId));
 
 	const row = [...credentials.values()][0];
 	assert.equal(row.sign_count, '2', 'sign_count follows the assertion');
@@ -399,7 +401,7 @@ test('F8 R3: the session follows the member row, so a changed address signs in a
 	try {
 		await issueSignIn();
 		const { set } = await signIn_();
-		const session = kv.get(`${PREFIX}:session:${set.community_session}`) as {
+		const session = kv.get(`${PREFIX}:host:session:${set['__Host-community_session']}`) as {
 			user: { subject: string };
 		};
 		assert.equal(session.user.subject, 'email:renamed@example.org');
@@ -560,4 +562,190 @@ test('F8 R5: with passkeys on a guest is sent to sign in before the passkey hand
 			assert.equal(reached, false, `${method} ${path} reached the handler as a guest`);
 		}
 	}
+});
+
+// A security key with no PIN or biometric, in Chromium's virtual authenticator,
+// on a page at this deployment's origin. Asked with 'discouraged', as an old
+// page or a hand-rolled client may, it signs with the UV flag clear; the server
+// must refuse that however it was asked for. Each test passes the page a
+// script as a string, so tsx's name-keeping helper is not serialized into it.
+async function withUnverifiedKey<T>(
+	run: (
+		page: import('playwright-core').Page,
+		addCredential: (credential: Record<string, unknown>) => Promise<unknown>
+	) => Promise<T>
+): Promise<T> {
+	const browser = await launchChromium();
+	try {
+		const page = await browser.newPage();
+		await page.route('**/*', (route) =>
+			route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' })
+		);
+		await page.goto(`${fixture.origin}/login`);
+		const cdp = await page.context().newCDPSession(page);
+		await cdp.send('WebAuthn.enable', { enableUI: false });
+		const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+			options: {
+				protocol: 'ctap2',
+				transport: 'usb',
+				hasResidentKey: true,
+				hasUserVerification: false,
+				isUserVerified: false,
+				automaticPresenceSimulation: true
+			}
+		});
+		return await run(page, (credential) =>
+			cdp.send('WebAuthn.addCredential', { authenticatorId, credential } as never)
+		);
+	} finally {
+		await browser.close();
+	}
+}
+
+const PAGE_B64URL = `const b64url = (b) => b && btoa(String.fromCharCode(...new Uint8Array(b)))
+	.replace(/[+]/g, '-').replace(/[/]/g, '_').replace(/=+$/, '');
+const fromB64url = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));`;
+
+const uvFlag = (authData: Buffer) => authData[32] & 0x04;
+const memberHandle = Buffer.from(member.id.replace(/-/g, ''), 'hex');
+
+test('B39 R1: an attestation from a key that cannot verify the user does not register', async () => {
+	reset();
+	const { options } = await issueRegistration('sid-1');
+	kv.set(`${PREFIX}:passkey:reg:${sha('sid-1')}`, {
+		challenge: options.challenge,
+		memberId: member.id
+	});
+	const response = await withUnverifiedKey((page) =>
+		page.evaluate(`(async () => {
+			${PAGE_B64URL}
+			const cred = await navigator.credentials.create({ publicKey: {
+				challenge: fromB64url(${JSON.stringify(options.challenge)}),
+				rp: { id: ${JSON.stringify(fixture.rpID)}, name: 'Example' },
+				user: { id: fromB64url(${JSON.stringify(memberHandle.toString('base64url'))}), name: 'pat', displayName: 'Pat' },
+				pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+				authenticatorSelection: { residentKey: 'discouraged', userVerification: 'discouraged' },
+				attestation: 'none'
+			} });
+			return {
+				id: cred.id,
+				rawId: cred.id,
+				type: cred.type,
+				clientExtensionResults: {},
+				response: {
+					clientDataJSON: b64url(cred.response.clientDataJSON),
+					attestationObject: b64url(cred.response.attestationObject),
+					transports: cred.response.getTransports()
+				}
+			};
+		})()`)
+	);
+	const attestation = (response as { response: { attestationObject: string } }).response;
+	const authData = Buffer.from(
+		(
+			isoCBOR.decodeFirst(Buffer.from(attestation.attestationObject, 'base64url')) as Map<
+				string,
+				Uint8Array
+			>
+		).get('authData')!
+	);
+	assert.equal(uvFlag(authData), 0, 'the virtual authenticator reported user verification');
+
+	const { event: e } = event({
+		body: { step: 'verify', response, nickname: 'Old key' },
+		sessionId: 'sid-1',
+		session: freshSession()
+	});
+	const res = await own.POST(e);
+	assert.equal(res.status, 400);
+	assert.deepEqual(await res.json(), { error: 'invalid' });
+	assert.equal(credentials.size, 0, 'an unverified key was registered');
+});
+
+test('B39 R1/R2/R4: an assertion from a key that cannot verify the user is refused, and the passkey kept', async () => {
+	reset();
+	const options = await (
+		await signIn.POST(event({ body: { step: 'options' }, path: '/auth/passkey' }).event)
+	).json();
+	assert.equal(options.userVerification, 'required');
+
+	const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+	const jwk = publicKey.export({ format: 'jwk' });
+	const credentialId = Buffer.from('b39-no-uv-credential');
+	credentials.set(hex(credentialId), {
+		id: credentialId,
+		member_id: member.id,
+		public_key: Buffer.from(
+			isoCBOR.encode(
+				new Map<number, number | Uint8Array>([
+					[1, 2],
+					[3, -7],
+					[-1, 1],
+					[-2, Buffer.from(jwk.x!, 'base64url')],
+					[-3, Buffer.from(jwk.y!, 'base64url')]
+				])
+			)
+		),
+		sign_count: '0',
+		transports: ['usb'],
+		backed_up: false,
+		device_type: 'singleDevice',
+		nickname: 'Old key',
+		created_at: new Date(),
+		last_used_at: null
+	});
+
+	// Chromium will not list discoverable credentials on a key with no UV, so
+	// the request names the credential.
+	const response = await withUnverifiedKey(async (page, addCredential) => {
+		await addCredential({
+			credentialId: credentialId.toString('base64'),
+			isResidentCredential: true,
+			rpId: fixture.rpID,
+			privateKey: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+			userHandle: memberHandle.toString('base64'),
+			signCount: 0
+		});
+		return page.evaluate(`(async () => {
+			${PAGE_B64URL}
+			const cred = await navigator.credentials.get({ publicKey: {
+				challenge: fromB64url(${JSON.stringify(options.challenge)}),
+				rpId: ${JSON.stringify(fixture.rpID)},
+				userVerification: 'discouraged',
+				allowCredentials: [{ type: 'public-key', id: fromB64url(${JSON.stringify(credentialId.toString('base64url'))}) }]
+			} });
+			return {
+				id: cred.id,
+				rawId: cred.id,
+				type: cred.type,
+				clientExtensionResults: {},
+				response: {
+					clientDataJSON: b64url(cred.response.clientDataJSON),
+					authenticatorData: b64url(cred.response.authenticatorData),
+					signature: b64url(cred.response.signature),
+					userHandle: b64url(cred.response.userHandle)
+				}
+			};
+		})()`);
+	});
+	const authData = (response as { response: { authenticatorData: string } }).response
+		.authenticatorData;
+	assert.equal(
+		uvFlag(Buffer.from(authData, 'base64url')),
+		0,
+		'the virtual authenticator reported user verification'
+	);
+
+	const { event: e, set } = event({
+		body: { step: 'verify', response, callbackUrl: '/members' },
+		path: '/auth/passkey'
+	});
+	const res = await signIn.POST(e);
+	assert.equal(res.status, 401);
+	assert.deepEqual(await res.json(), { error: 'user_verification' });
+	assert.deepEqual(set, {}, 'an unverified key minted a session');
+	const row = credentials.get(hex(credentialId));
+	assert.ok(row, 'the refused passkey was deleted');
+	assert.equal(row.sign_count, '0');
+	assert.equal(row.last_used_at, null);
 });

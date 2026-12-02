@@ -20,7 +20,7 @@ name: lorem-host
 # pg_dump refuses a server newer than itself, so the backup service and the
 # database must name one tag. An anchor makes that structural: a bump moves both
 # or neither, where two literals only failed on the next backup run.
-x-postgres-image: &postgres-image postgres:17.4-alpine
+x-postgres-image: &postgres-image postgres:17.4-alpine@sha256:7062a2109c4b51f3c792c7ea01e83ed12ef9a980886e3b3d380a7d2e5f6ce3f5
 
 x-postgres-target: &postgres-target
   POSTGRES_HOST: postgres
@@ -196,7 +196,7 @@ services:
     logging: *journald-logging
 
   redis:
-    image: redis:7.4-alpine
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: ${COMPOSE_PROJECT_NAME:-lorem-host}-redis
     restart: unless-stopped
     # No `ports:` key, on the same terms as postgres above. Sessions and

@@ -235,6 +235,8 @@ test(
 		};
 		walk(skin, '');
 		walk(loadSkinDir(COMMUNITY).skin, '');
+		// Neither shipped skin replaces core's dev cast, so its rows come from one that does.
+		walk(parseSkin(`${defaultYaml()}${personaRows('ada@example.test')}`, 'skin.yaml'), '');
 		assert.deepEqual([...seen].sort(), [...paths].sort());
 
 		const definers = sources('src').filter(
@@ -243,6 +245,50 @@ test(
 		assert.deepEqual(definers, ['src/lib/skin/schema.ts'], 'a second module declares skin keys');
 	}
 );
+
+function personaRows(email: string): string {
+	return [
+		'',
+		'personas:',
+		`  - email: ${email}`,
+		'    given: Ada',
+		'    family: Example',
+		'    known_for: an invented project',
+		'    decade: 2010s',
+		'    role: private-profile',
+		''
+	].join('\n');
+}
+
+test('E59 R2: a skin exports a dev cast only on example.test, under a username-shaped address', () => {
+	const skin = parseSkin(`${defaultYaml()}${personaRows('ada-example@example.test')}`, 'skin.yaml');
+	assert.deepEqual(skin.personas, [
+		{
+			email: 'ada-example@example.test',
+			given: 'Ada',
+			family: 'Example',
+			known_for: 'an invented project',
+			decade: '2010s',
+			role: 'private-profile'
+		}
+	]);
+	for (const bad of [
+		'ada@example.org',
+		'Ada@example.test',
+		'ada.lovelace@example.test',
+		'ada@example.test.evil.org'
+	]) {
+		const e = refusal(() => parseSkin(`${defaultYaml()}${personaRows(bad)}`, 'skin.yaml'));
+		assert.equal(e.issues[0].path, 'personas[0].email', bad);
+	}
+	const decade = refusal(() =>
+		parseSkin(
+			`${defaultYaml()}${personaRows('ada@example.test').replace('2010s', '2015')}`,
+			'skin.yaml'
+		)
+	);
+	assert.equal(decade.issues[0].path, 'personas[0].decade');
+});
 
 test('R2: YAML is parsed by the yaml package pinned in pnpm-lock.yaml, and by nothing hand-written', () => {
 	const version = JSON.parse(read('package.json')).dependencies.yaml;
@@ -288,7 +334,7 @@ test('R3: the build runs the loader, so a bad skin fails it', (t) => {
 
 	const good = skinPlugin(DEFAULT);
 	(good.buildStart as () => void)();
-	assert.match(read('vite.config.ts'), /plugins: \[skinPlugin\(\), sveltekit\(\)\]/);
+	assert.match(read('vite.config.ts'), /plugins: \[skinPlugin\(\), (mdsvex\([^)]*\), )?sveltekit\(\)\]/);
 });
 
 test('R3: boot refuses an invalid skin, a missing one, and one that differs from the build', (t) => {
@@ -865,7 +911,11 @@ const SKIN_SUBJECT: Record<string, string> = {
 	'scripts/e45-review-contract.test.mjs':
 		"the community skin's cutover runbook, and the split's test module run in an exported core",
 	'src/e46-org-repos.test.ts':
-		"the one-commit split, the skin tests run in its core, and the release's default skin the upgrade boots on"
+		"the one-commit split, the skin tests run in its core, and the release's default skin the upgrade boots on",
+	'src/e58-public-repo-safeguards.test.ts':
+		"the split carrying the security files into core and the starter's dependabot.yml into the skin repository",
+	'src/e59-run-settings.test.ts':
+		"deploy/run.sh and the dev overlay finding the site's tracked dev settings through a host's SKIN_DIR"
 };
 
 test('R7: no application test selects a skin, by environment, by directory or by reading another skin as data', () => {
@@ -1234,6 +1284,17 @@ test(
 		}
 	}
 );
+
+test('B44 R1: a reserved username a skin adds is spelled as a username, or the build fails', () => {
+	const words = (list: string) => `${defaultYaml()}usernames:\n  reserved: ${list}\n`;
+	assert.deepEqual(parseSkin(words('[crew, alumni-office]'), 'probe').usernames, {
+		reserved: ['crew', 'alumni-office']
+	});
+	assert.match(
+		refusal(() => parseSkin(words('[crew, Board]'), 'probe')).message,
+		/usernames\.reserved\[1\]: found the string "Board", expected a lowercase username/
+	);
+});
 
 test('E41 R5: a skin cannot name an analytics provider core does not know', () => {
 	const bad = defaultYaml() + 'analytics:\n  provider: tracker\n  site: X1\n';

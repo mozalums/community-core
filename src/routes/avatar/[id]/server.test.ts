@@ -53,7 +53,9 @@ const incr = mock.fn(async (key: string) => {
 	counters.set(key, n);
 	return n;
 });
-mock.module('$lib/server/redis', { namedExports: { redis: { incr, expire: async () => 1 } } });
+mock.module('$lib/server/redis', {
+	namedExports: { redis: { incrExpire: incr, expire: async () => 1 } }
+});
 
 const { GET } = await import('./+server');
 

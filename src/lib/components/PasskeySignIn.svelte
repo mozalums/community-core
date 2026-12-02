@@ -10,6 +10,7 @@
 		browserSupportsWebAuthnAutofill,
 		startAuthentication
 	} from '@simplewebauthn/browser';
+	import { safeLocalPath } from '../callback-path';
 
 	const { callbackUrl }: { callbackUrl: string } = $props();
 
@@ -17,6 +18,11 @@
 	let busy = $state(false);
 	// Rendered on the server, hidden after mount where the browser has no WebAuthn.
 	let supported = $state(true);
+
+	// The browser refuses a key that cannot verify the user before anything
+	// reaches the server, so a failed ceremony says this as well as a refusal.
+	const UNVERIFIED =
+		'A passkey here must check your PIN, fingerprint or face, and some security keys cannot. You can sign in with the email link instead.';
 
 	async function options() {
 		const res = await fetch('/auth/passkey', {
@@ -35,14 +41,17 @@
 			body: JSON.stringify({ step: 'verify', response, callbackUrl })
 		});
 		if (!res.ok) {
+			const { error: reason } = await res.json().catch(() => ({ error: '' }));
 			error =
 				res.status === 429
 					? 'Too many sign-in attempts. Wait a few minutes and try again.'
-					: 'That passkey was not accepted. Use the email link instead.';
+					: reason === 'user_verification'
+						? UNVERIFIED
+						: 'That passkey was not accepted. Use the email link instead.';
 			return;
 		}
 		const { redirect } = await res.json();
-		window.location.assign(redirect);
+		window.location.assign(safeLocalPath(redirect));
 	}
 
 	async function signIn() {
@@ -51,7 +60,7 @@
 		try {
 			await finish(await startAuthentication({ optionsJSON: await options() }));
 		} catch {
-			error = 'No passkey was used. You can sign in with the email link instead.';
+			error = `No passkey was used. ${UNVERIFIED}`;
 		} finally {
 			busy = false;
 		}

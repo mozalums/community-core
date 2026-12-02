@@ -4,11 +4,14 @@
 // The uuid stays every member's id and default URL. A username is chosen by the
 // member, never derived from a name or the skin's handle field, and a name given
 // up is kept in member_username_retired against its owner: links to it redirect,
-// nobody else can claim it, and only the owner (by taking it back) or an admin
-// (by releasing it) frees it.
+// nobody else can claim it, and only the owner (by taking it back), an admin
+// (by releasing it) or the owner's later renames past MAX_RETIRED_USERNAMES
+// (member-write-core.ts) free it.
 
+import { usernames as skinUsernames } from '$skin/skin.yaml';
 import { query } from '$lib/server/postgres';
 import { auditIn } from '$lib/server/audit-core';
+import { log } from '$lib/server/log';
 import {
 	GROUP_LOCK_SQL,
 	type Actor,
@@ -29,7 +32,8 @@ const PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 // Every child segment of src/routes/group/[slug]/members/ (a static route there
 // would shadow the profile of whoever took its name; usernames.test.ts reads the
 // directory and fails on a segment missing here), plus names a reader would take
-// for a page rather than a person.
+// for a page rather than a person or for someone speaking for the site, plus
+// whatever the skin's `usernames.reserved` adds for its own community.
 export const RESERVED_USERNAMES: ReadonlySet<string> = new Set([
 	'usernames',
 	'me',
@@ -37,8 +41,86 @@ export const RESERVED_USERNAMES: ReadonlySet<string> = new Set([
 	'admin',
 	'api',
 	'login',
-	'logout'
+	'logout',
+	'support',
+	'help',
+	'moderator',
+	'moderators',
+	'mod',
+	'mods',
+	'staff',
+	'official',
+	'team',
+	'admin-team',
+	'administrator',
+	'security',
+	'root',
+	'system',
+	'owner',
+	...(skinUsernames?.reserved ?? [])
 ]);
+
+// A rename spends one of these per member per window, counted only when the
+// name actually changes. Generous for someone fixing a typo, and with the
+// retired-name cap (member-write-core.ts) it bounds how many names one member
+// can park.
+export const USERNAME_CHANGE_MAX = 5;
+export const USERNAME_CHANGE_WINDOW_S = 24 * 60 * 60;
+
+// How long a rename waits on the limiter before letting the change through.
+export const USERNAME_LIMIT_WAIT_MS = 2000;
+
+// True once this member's username has changed more than the limit allows in
+// the window. A limiter Redis cannot reach, or one that has not answered within
+// USERNAME_LIMIT_WAIT_MS, lets the change through: the retired-name cap still
+// bounds what a member can hold, and refusing every rename during a Redis
+// outage would cost more than it protects. The limiter is imported on first
+// use because the Redis client reads `$env`, which plain Node cannot load, and
+// every module importing this one would inherit that.
+export async function usernameChangeLimited(memberId: string): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const deadline = new Promise<never>((_, reject) => {
+		timer = setTimeout(
+			() => reject(new Error(`no answer in ${USERNAME_LIMIT_WAIT_MS} ms`)),
+			USERNAME_LIMIT_WAIT_MS
+		);
+	});
+	try {
+		const { rateLimitKey, rateLimited } = await import('$lib/server/rate-limit');
+		return await Promise.race([
+			rateLimited(
+				rateLimitKey('username-change:member', memberId),
+				USERNAME_CHANGE_MAX,
+				USERNAME_CHANGE_WINDOW_S
+			),
+			deadline
+		]);
+	} catch (e) {
+		log.warn('username-change.ratelimit-unavailable', { error: String(e) });
+		return false;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+// Spends a rename against the limiter when `next` differs from the member's
+// stored name, and reports which. Runs before the save's transaction opens:
+// that transaction holds the group's member-write lock, and a Redis wait under
+// it would stall every member write in the group. The save then refuses a
+// change this read did not see (setUsernameIn reporting one after 'unchanged'),
+// so a concurrent save cannot slip a rename past the count.
+export async function spendUsernameChange(
+	groupId: string,
+	memberId: string,
+	next: string | null
+): Promise<'unchanged' | 'allowed' | 'limited'> {
+	const { rows } = await query<{ username: string | null }>(
+		`SELECT username::text AS username FROM member WHERE group_id = $1 AND id = $2`,
+		[groupId, memberId]
+	);
+	if (!rows[0] || rows[0].username === next) return 'unchanged';
+	return (await usernameChangeLimited(memberId)) ? 'limited' : 'allowed';
+}
 
 export type UsernameRule = 'ascii' | 'uuid' | 'length' | 'pattern' | 'digits';
 

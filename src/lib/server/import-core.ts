@@ -18,7 +18,9 @@
 import { createHash } from 'node:crypto';
 import { BOM, parseCsvRecords, type CsvRecord, type Delimiter } from './csv-core';
 import {
+	CHECKED_SQL_VALUES,
 	DEFAULT_FIELD_SCHEMA,
+	fieldsFor,
 	isMembersVisibleKey,
 	isUnmappedKey,
 	ownValue,
@@ -32,6 +34,7 @@ import {
 	decodeCell,
 	encodeCell
 } from './member-export';
+import { MemberWriteError, validatePatch, type Patch } from './member-write-core';
 import { checkLinks, offeredSites, parseLinksText, type LinkEntry } from '../links';
 
 export type ImportMode = 'merge' | 'replace';
@@ -128,6 +131,9 @@ export type ImportRow = {
 	// Every recognized column but the address and Status. null is an empty
 	// cell, which clears the field.
 	values: Record<string, unknown>;
+	// Cells that could not be decoded into any value a save would take. The
+	// row stays in the file, so replace mode keeps the member, but is not applied.
+	refused?: { key: string; reason: string }[];
 };
 
 export type ParsedImport = {
@@ -235,6 +241,14 @@ export function parseImport(
 			'Merge never removes anyone or changes who is active, so the Status column is ignored. Use Replace for that.'
 		);
 	}
+	for (const f of schema) {
+		const why = f.role && IMPORT_REFUSED_ROLES[f.role];
+		if (why && seen.has(f.key)) {
+			out.warnings.push(
+				`"${f.label}" ${why}, so the import never writes it. A row whose cell would change it is not imported; delete the column to import every other one.`
+			);
+		}
+	}
 	out.keys = [...seen.keys()].filter((k) => k !== LOGIN_KEY);
 	if (out.errors.length) return out;
 
@@ -263,22 +277,21 @@ export function parseImport(
 			return;
 		}
 		const row: ImportRow = { ...pos, email: '', values: {} };
-		try {
-			columns.forEach((key, c) => {
-				if (key === null) return;
-				const cell = rec.cells[c];
-				if (key === LOGIN_KEY) row.email = cell.trim();
-				else if (key === STATUS_KEY) row.status = cell.trim().toLowerCase();
-				else if (cell.trim() === '') row.values[key] = null;
-				else {
-					const f = linkFields.get(key);
+		columns.forEach((key, c) => {
+			if (key === null) return;
+			const cell = rec.cells[c];
+			if (key === LOGIN_KEY) row.email = cell.trim();
+			else if (key === STATUS_KEY) row.status = cell.trim().toLowerCase();
+			else if (cell.trim() === '') row.values[key] = null;
+			else {
+				const f = linkFields.get(key);
+				try {
 					row.values[key] = f ? linksCell(cell, f) : decodeCell(cell);
+				} catch (e) {
+					(row.refused ??= []).push({ key, reason: (e as Error).message });
 				}
-			});
-		} catch (e) {
-			out.errors.push(`${rowRef(pos)}: ${(e as Error).message}.`);
-			return;
-		}
+			}
+		});
 		if (row.email === '') {
 			blankEmail.push(rowRef(pos));
 			return;
@@ -320,15 +333,15 @@ export function parseImport(
 }
 
 // A links cell as the export writes it, `site:handle` pairs, each through
-// the check a profile save applies. Throws with the row's problem.
+// the check a profile save applies. Throws with the cell's problem.
 function linksCell(cell: string, f: FieldDef): LinkEntry[] {
 	if (cell.startsWith(JSON_CELL_PREFIX)) {
-		throw new Error(`${f.label}: write the links as site:handle pairs, not JSON`);
+		throw new Error('write the links as site:handle pairs, not JSON');
 	}
 	const { entries, malformed } = parseLinksText(cell);
-	if (malformed.length) throw new Error(`${f.label}: "${malformed[0]}" is not a site:handle pair`);
+	if (malformed.length) throw new Error(`"${malformed[0]}" is not a site:handle pair`);
 	const c = checkLinks(entries, offeredSites(f));
-	if (!c.ok) throw new Error(`${f.label}: ${c.message}`);
+	if (!c.ok) throw new Error(c.message);
 	return c.entries;
 }
 
@@ -367,8 +380,13 @@ export type ImportDiff = {
 	}[];
 	removed: { id: string; email: string; via: 'absent' | 'status' }[];
 	unchanged: number;
+	// Rows left out because a value they would write fails the check a profile
+	// save applies. The rest of the file still applies.
+	refused: RowRefusal[];
 	errors: string[];
 };
+
+export type RowRefusal = { row: ImportRow; key: string; reason: string };
 
 declare global {
 	interface JSON {
@@ -422,7 +440,8 @@ export function storedValue(m: RosterMember, key: string): unknown {
 export function diffImport(
 	parsed: Pick<ParsedImport, 'rows' | 'keys'>,
 	roster: readonly RosterMember[],
-	mode: ImportMode
+	mode: ImportMode,
+	schema: readonly FieldDef[] = DEFAULT_FIELD_SCHEMA
 ): ImportDiff {
 	const diff: ImportDiff = {
 		mode,
@@ -432,6 +451,7 @@ export function diffImport(
 		changed: [],
 		removed: [],
 		unchanged: 0,
+		refused: [],
 		errors: []
 	};
 	const byEmail = new Map(roster.map((m) => [m.email.toLowerCase(), m]));
@@ -449,10 +469,20 @@ export function diffImport(
 				);
 				continue;
 			}
+			const refused = refusals(row, undefined, schema);
+			if (refused.length) {
+				diff.refused.push(...refused);
+				continue;
+			}
 			const values = Object.fromEntries(
 				Object.entries(row.values).filter(([, v]) => comparable(v) !== '')
 			);
 			diff.added.push({ email: row.email, row, values });
+			continue;
+		}
+		const refused = refusals(row, m, schema);
+		if (refused.length) {
+			diff.refused.push(...refused);
 			continue;
 		}
 		const changes: FieldChange[] = [];
@@ -480,6 +510,92 @@ export function diffImport(
 		}
 	}
 	return diff;
+}
+
+const IMPORT_REFUSED_ROLES: Partial<Record<string, string>> = {
+	avatar: 'is the photo, which only the photo upload writes',
+	retired: 'is a retired field, which nothing writes'
+};
+
+// The spellings isChecked and CHECKED_SQL_VALUES both read the same way. Any
+// other text ("off" reads ticked to one and unticked to the other) is refused
+// rather than stored for each reader to guess at.
+const CHECKBOX_TEXT = new Map<string, boolean>([
+	...CHECKED_SQL_VALUES.map((v): [string, boolean] => [v, true]),
+	['false', false],
+	['no', false],
+	['0', false]
+]);
+
+// Every value the row submits for a field the import may write, `x.*` columns
+// included, is checked whether or not it matches what is stored: equality
+// with storage is no exemption, so a refused value never rides along beside
+// an edit that applies. Only the photo and retired fields, which no import
+// writes, are carried when unchanged, since the export writes them.
+function refusals(
+	row: ImportRow,
+	m: RosterMember | undefined,
+	schema: readonly FieldDef[]
+): RowRefusal[] {
+	const out: RowRefusal[] = (row.refused ?? []).map((r) => ({ row, ...r }));
+	const entries = Object.entries(row.values);
+	const defs = new Map(
+		fieldsFor(
+			entries.map(([k]) => k),
+			schema
+		).map((f) => [f.key, f])
+	);
+	for (const [key, value] of entries) {
+		const f = defs.get(key);
+		if (!f) {
+			out.push({ row, key, reason: 'is not a field this community has' });
+			continue;
+		}
+		const carried = f.role && IMPORT_REFUSED_ROLES[f.role];
+		const writes = m
+			? comparable(storedValue(m, key)) !== comparable(value)
+			: comparable(value) !== '';
+		if (carried && !writes) continue;
+		const reason = refusal(f, value, schema);
+		if (reason) out.push({ row, key, reason });
+	}
+	return out;
+}
+
+function refusal(f: FieldDef, value: unknown, schema: readonly FieldDef[]): string | null {
+	const role = f.role && IMPORT_REFUSED_ROLES[f.role];
+	if (role) return role;
+	const submitted = asSubmitted(f, value);
+	if (submitted === undefined) {
+		return f.type === 'checkbox'
+			? 'takes TRUE or FALSE'
+			: f.type === 'links'
+				? 'takes site:handle pairs'
+				: 'takes text, not a json: value';
+	}
+	try {
+		validatePatch({ [f.key]: submitted } as Patch, {
+			writer: 'system',
+			mayWritePrivate: true,
+			schema
+		});
+	} catch (e) {
+		if (!(e instanceof MemberWriteError)) throw e;
+		return e.message.startsWith(`${f.label} `) ? e.message.slice(f.label.length + 1) : e.message;
+	}
+	return null;
+}
+
+// The value as a profile save would submit it, or undefined where no save
+// could submit it at all. An empty cell is the field's empty answer.
+function asSubmitted(f: FieldDef, v: unknown): Patch[string] | undefined {
+	if (v === null || v === undefined) return f.type === 'checkbox' ? false : f.type === 'links' ? [] : '';
+	if (f.type === 'checkbox') {
+		if (typeof v === 'boolean') return v;
+		return typeof v === 'string' ? CHECKBOX_TEXT.get(v.trim().toLowerCase()) : undefined;
+	}
+	if (f.type === 'links') return Array.isArray(v) ? (v as LinkEntry[]) : undefined;
+	return typeof v === 'string' ? v : undefined;
 }
 
 // What the admin is shown, hashed. Apply recomputes the diff against the roster
@@ -516,6 +632,7 @@ export function diffDigest(
 		]),
 		removed: byEmail(diff.removed).map((r) => [r.email.toLowerCase(), r.via]),
 		unchanged: diff.unchanged,
+		refused: diff.refused.map((r) => [r.row.email.toLowerCase(), r.row.row, r.key, r.reason]),
 		fields: schema
 	};
 	return createHash('sha256').update(JSON.stringify(body)).digest('hex');
@@ -616,6 +733,7 @@ export type PreviewView = {
 		fields: { label: string; before: string; after: string }[];
 	}[];
 	removed: { email: string; why: string }[];
+	refused: { email: string; at: string; field: string; reason: string }[];
 };
 
 // Strings only, in the export's cell format, so the page shows what the file
@@ -657,6 +775,12 @@ export function previewView(
 		removed: diff.removed.map((r) => ({
 			email: r.email,
 			why: r.via === 'status' ? 'Status says removed' : 'not in the file'
+		})),
+		refused: diff.refused.map((r) => ({
+			email: r.row.email,
+			at: rowRef(r.row),
+			field: label(r.key),
+			reason: r.reason
 		}))
 	};
 }

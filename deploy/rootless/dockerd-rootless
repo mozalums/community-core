@@ -1,0 +1,22 @@
+#!/bin/bash
+# Runs dockerd for the calling account inside a rootlesskit user namespace,
+# the two-phase launch upstream's dockerd-rootless.sh performs. Ubuntu's
+# docker.io ships no copy of that script.
+set -euo pipefail
+: "${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is unset; run this from the systemd user manager of the account}"
+
+if [ -z "${_LOREM_ROOTLESS_CHILD:-}" ]; then
+	export _LOREM_ROOTLESS_CHILD=1
+	exec rootlesskit \
+		--state-dir="$XDG_RUNTIME_DIR/dockerd-rootless" \
+		--net=slirp4netns --mtu=65520 \
+		--slirp4netns-sandbox=auto --slirp4netns-seccomp=auto \
+		--disable-host-loopback --port-driver=builtin \
+		--copy-up=/etc --copy-up=/run --propagation=rslave \
+		"$0" "$@"
+fi
+
+# Inside the namespace /run is a private copy; the host daemon's sockets in it
+# would make this dockerd refuse to start or talk to the wrong daemon.
+rm -f /run/docker /run/containerd /run/xtables.lock
+exec dockerd "$@"

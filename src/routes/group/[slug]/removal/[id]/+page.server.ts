@@ -50,7 +50,7 @@ export const actions: Actions = {
 		if (!outcome.ok) return fail(500, { error: outcome.message });
 		const base = groupBase(url.pathname, params.slug);
 		if (outcome.self) {
-			cookies.delete(SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS);
+			if (outcome.signedOut) cookies.delete(SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS);
 			throw redirect(303, base || '/');
 		}
 		throw redirect(303, `${base}/members`);

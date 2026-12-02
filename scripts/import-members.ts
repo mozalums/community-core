@@ -91,6 +91,8 @@ async function main() {
 		for (const c of v.changed)
 			console.error(`change  ${c.email}: ${c.fields.map((f) => f.label).join(', ')}`);
 		for (const a of v.added) console.error(`add     ${a.email}`);
+		for (const r of v.refused)
+			console.error(`skip    ${r.email} (${r.at}, ${r.field}: ${r.reason})`);
 		const counts = `${v.counts.added} added, ${v.counts.changed} changed, ${v.counts.removed} removed, ${v.counts.unchanged} unchanged`;
 		if (out.applied) {
 			await client.query('COMMIT');

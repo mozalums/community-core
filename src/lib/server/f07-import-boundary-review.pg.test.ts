@@ -55,15 +55,19 @@ test('R2: a City-only edit preserves an absent First Name containing an exact-nu
   assert.match(after.data, /"name": \[9007199254740993\]/);
 });
 
-test('R2: an explicitly edited First Name array applies without rounding its numbers', opts, async () => {
+// A profile save submits First Name as text, so an import refuses an array
+// in it (B41) and the stored value stays as it was.
+test('R2: an explicitly edited First Name array is refused and leaves the stored name as it was', opts, async () => {
   const g = await fixture('f7-review2-array-edited', '{"name":"Old name"}');
   const p = await preview(g, formatCsv([['Email', 'Name'], [g.email, 'json:[9007199254740993]']]));
   assert.ok(p.ok && p.planId, JSON.stringify(p));
+  assert.deepEqual(p.diff.refused.map((r: any) => [r.key, r.reason]), [['name', 'takes text, not a json: value']]);
   const result = await apply(g, p);
   assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.changed, 0);
   const after = (await pool.query('SELECT data::text AS data, name FROM member WHERE group_id = $1', [g.id])).rows[0];
-  assert.match(after.data, /"name": \[9007199254740993\]/);
-  assert.match(after.name, /9007199254740993/);
+  assert.equal(after.data, '{"name": "Old name"}');
+  assert.equal(after.name, 'legacy name');
 });
 
 test('R7: a type change in a displayed before-value invalidates the preview and writes nothing', opts, async () => {

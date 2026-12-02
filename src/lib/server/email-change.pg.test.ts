@@ -45,7 +45,7 @@ mock.module('$lib/server/redis', {
 				return v;
 			},
 			del: async (...ks: string[]) => ks.forEach((k) => (kv.delete(k), sets.delete(k))),
-			incr: async (k: string) => {
+			incrExpire: async (k: string) => {
 				const n = Number(kv.get(k) ?? 0) + 1;
 				kv.set(k, n);
 				return n;

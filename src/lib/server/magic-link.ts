@@ -26,7 +26,13 @@ const TOKEN_TTL = 30 * 60; // 30 minutes, matching the Auth.js link we replace
 // is no guessing surface — these caps only exist to prevent email bombing / abuse
 // of our sending domain.
 const RL_WINDOW = 15 * 60; // 15 minutes
-const RL_EMAIL_MAX = 5;
+// Per address per caller IP. Stops one caller filling an inbox. Keyed on the
+// caller as well, so using it up refuses only that caller.
+const RL_EMAIL_IP_MAX = 5;
+// Per address across every caller. Bounds the mail one inbox can be sent in a
+// window. Only sends that pass the per-caller caps count toward it, so one IP
+// can spend at most RL_EMAIL_IP_MAX of it however often it retries.
+const RL_EMAIL_MAX = 20;
 const RL_IP_MAX = 20;
 
 // What a token is good for. One key space and one link format serve all three,
@@ -60,19 +66,27 @@ export function signInRateLimited(ip: string): Promise<boolean> {
 }
 
 /**
- * The per-address and per-IP send caps every emailed link spends, whatever its
- * purpose, so a second kind of link does not double what one caller may send.
- * Both counters are spent before either is read, as they always were.
+ * The send caps every emailed link spends, whatever its purpose, so a second
+ * kind of link does not double what one caller may send: per address and
+ * caller, per caller, and per address. The two per-caller counters are spent on
+ * every attempt, refused or not. The per-address counter is spent only by an
+ * attempt both of them let through: a refused retry charging it would let one
+ * caller use up everyone's allowance for the address.
  */
 export async function sendRateLimited(email: string, ip: string): Promise<boolean> {
-	const emailRl = await rateLimited(
-		rateLimitKey('magic-rl:e', hashId(email)),
-		RL_EMAIL_MAX,
+	const emailIpRl = await rateLimited(
+		rateLimitKey('magic-rl:e-ip', hashId(`${email}\n${ip}`)),
+		RL_EMAIL_IP_MAX,
 		RL_WINDOW
 	);
 	const ipRl = await signInRateLimited(ip);
-	if (emailRl || ipRl) log.warn('auth.magic.rate-limited', { emailRl, ipRl });
-	return emailRl || ipRl;
+	const emailRl =
+		!emailIpRl &&
+		!ipRl &&
+		(await rateLimited(rateLimitKey('magic-rl:e', hashId(email)), RL_EMAIL_MAX, RL_WINDOW));
+	const limited = emailIpRl || ipRl || emailRl;
+	if (limited) log.warn('auth.magic.rate-limited', { emailIpRl, emailRl, ipRl });
+	return limited;
 }
 
 /**

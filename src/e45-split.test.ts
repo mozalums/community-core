@@ -314,7 +314,7 @@ test(
 	'E45 R2: skin CI checks out with submodules, validates, builds with the skin as context and runs core tests',
 	{ skip: noStarter },
 	() => {
-		assert.deepEqual(Object.keys(ci.on).sort(), ['pull_request', 'push']);
+		assert.deepEqual(Object.keys(ci.on).sort(), ['pull_request', 'push', 'workflow_dispatch']);
 		const { check } = ci.jobs;
 		const checkout = check.steps[0];
 		assert.match(checkout.uses ?? '', /^actions\/checkout@[0-9a-f]{40}$/);
@@ -362,6 +362,11 @@ test(
 		git(origin, 'tag', 'v1.4.0-rc1');
 		const loose = commit('4');
 		const site = tmp();
+		// The pin check reads tags from the URL deploy/core-url declares (E57 R6).
+		write(site, {
+			'.gitmodules': `[submodule "core"]\n\tpath = core\n\turl = ${origin}\n`,
+			'deploy/core-url': `${origin}\n`
+		});
 		git(site, 'clone', '--quiet', origin, 'core');
 		for (const [sha, ok, tag] of [
 			[light, true, 'v1.2.3'],
@@ -370,7 +375,7 @@ test(
 			[loose, false, '']
 		] as const) {
 			git(join(site, 'core'), 'checkout', '--quiet', '--detach', sha);
-			const r = bash(block, site);
+			const r = bash(block, site, { BASE_SHA: '' });
 			assert.equal(r.status === 0, ok, `${sha}: ${r.stdout}${r.stderr}`);
 			if (ok)
 				assert.match(
@@ -455,32 +460,32 @@ test(
 );
 
 test(
-	'E45 R2: on a push to main skin CI deploys through core/deploy/ci-deploy.sh with the four DEPLOY_* secrets, and skips green without them',
+	'E45 R2: on a push to main skin CI deploys dev through core/deploy/ci-deploy.sh with the four DEV_DEPLOY_* secrets (E57 R2), and skips green without them',
 	{ skip: noStarter },
 	() => {
-		const { check, deploy } = ci.jobs;
+		const { check, dev: deploy } = ci.jobs;
 		assert.equal(deploy.needs, 'check');
 		// Only the check job cancels: a workflow-level group would take the
 		// older run's deploy down with it.
 		assert.equal(ci.concurrency, undefined);
 		assert.equal(check.concurrency?.['cancel-in-progress'], true);
-		assert.deepEqual(deploy.concurrency, { group: 'deploy', 'cancel-in-progress': false });
+		assert.deepEqual(deploy.concurrency, { group: 'deploy-dev', 'cancel-in-progress': false });
 		assert.equal(deploy.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
 		assert.equal(deploy.steps[0].with?.submodules, true);
 		const go = step(deploy, 'Deploy');
 		assert.match(go.run ?? '', /^\s*core\/deploy\/ci-deploy\.sh ssh /m);
 		assert.deepEqual(Object.values(go.env ?? {}).sort(), [
-			'${{ secrets.DEPLOY_HOST }}',
-			'${{ secrets.DEPLOY_KNOWN_HOSTS }}',
-			'${{ secrets.DEPLOY_SSH_KEY }}',
-			'${{ secrets.DEPLOY_USER }}'
+			'${{ secrets.DEV_DEPLOY_HOST }}',
+			'${{ secrets.DEV_DEPLOY_KNOWN_HOSTS }}',
+			'${{ secrets.DEV_DEPLOY_SSH_KEY }}',
+			'${{ secrets.DEV_DEPLOY_USER }}'
 		]);
 		assert.equal(go.if, "steps.gate.outputs.ready == 'true'");
 		const gate = step(deploy, 'Deploy target configured?');
 		assert.deepEqual(gate.env, {
-			KEY: '${{ secrets.DEPLOY_SSH_KEY }}',
-			HOST: '${{ secrets.DEPLOY_HOST }}',
-			KNOWN_HOSTS: '${{ secrets.DEPLOY_KNOWN_HOSTS }}',
+			KEY: '${{ secrets.DEV_DEPLOY_SSH_KEY }}',
+			HOST: '${{ secrets.DEV_DEPLOY_HOST }}',
+			KNOWN_HOSTS: '${{ secrets.DEV_DEPLOY_KNOWN_HOSTS }}',
 			DISABLED: '${{ vars.DEPLOY_DISABLED }}'
 		});
 		// A push to main that deploys nothing fails, unless the repository

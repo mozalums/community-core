@@ -3,3 +3,14 @@
 # esbuild's postinstall silently never runs.
 onlyBuiltDependencies:
   - esbuild
+
+# Every SvelteKit 2.x release, through 2.70.4, declares devalue ^5.8.1; only
+# Kit 3 (^5.9.4) raises the floor, and the Kit 3 migration is separate work.
+# 5.8.1 carries the high-severity advisories GHSA-j22f-vq7h-c4qm,
+# GHSA-mcm9-63f2-9j32, GHSA-r9w8-h9r3-54w4 and GHSA-x5rw-q4pp-hg5g, all patched
+# in 5.9.3, in the serializer that renders every page's load data, including
+# member-written strings. Drop this override once the project moves to a Kit
+# major that carries devalue >=5.9.3. Rewrites only the vulnerable
+# resolutions, so Svelte's own ^6 range is left alone.
+overrides:
+  devalue@<5.9.3: ^5.9.3

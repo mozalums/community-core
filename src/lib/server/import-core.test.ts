@@ -49,7 +49,7 @@ function plan(
 		current.flatMap((m) => [...Object.keys(m.data), ...Object.keys(m.privateData)])
 	);
 	const parsed = parseImport(text, { mode, storedKeys: keys, schema });
-	return { parsed, diff: diffImport(parsed, current, mode) };
+	return { parsed, diff: diffImport(parsed, current, mode, schema) };
 }
 
 // ---------------------------------------------------------------------------
@@ -112,7 +112,17 @@ test('R15: a full export, parsed and diffed in replace mode, adds, changes and r
 		assert.deepEqual(diff.added, []);
 		assert.deepEqual(diff.changed, []);
 		assert.deepEqual(diff.removed, []);
-		assert.equal(diff.unchanged, fixture.length);
+		// Bob's stored number and Ada's stored `x.Tags` list are no text a save
+		// could submit, so their rows are refused and left as they are rather
+		// than read back as unchanged.
+		assert.deepEqual(
+			diff.refused.map((r) => [r.row.email, r.key]),
+			[
+				['Ada@Example.com', 'x.Tags'],
+				['bob@example.com', 'country']
+			]
+		);
+		assert.equal(diff.unchanged, fixture.length - 2);
 		const guarded = parsed.rows.find((r) => r.email === 'Ada@Example.com')!.values.country;
 		assert.equal(guarded, '=SUM(A1:A9)', 'the formula guard is undone exactly once');
 	}
@@ -569,13 +579,25 @@ test('R7: a value of another type is a change and moves the digest; whitespace a
 	assert.equal(comparable('   '), '');
 	assert.equal(canonical('private'), 'private');
 
-	// The same distinction holds when the file carries the typed value.
+	// The same distinction holds when the file carries the typed value: a boolean
+	// is no text a save could submit, so the row is refused rather than changed,
+	// and refused again where the stored value already matches it.
 	const typedCell = csvOf([
 		['Email', 'Bio'],
 		['a@example.com', 'json:true']
 	]);
-	assert.equal(plan(typedCell, bio('true'), 'merge').diff.changed.length, 1);
-	assert.equal(plan(typedCell, bio(true), 'merge').diff.unchanged, 1);
+	const refused = plan(typedCell, bio('true'), 'merge').diff;
+	assert.equal(refused.changed.length, 0);
+	assert.deepEqual(
+		refused.refused.map((r) => [r.row.row, r.key]),
+		[[2, 'bio']]
+	);
+	const matching = plan(typedCell, bio(true), 'merge').diff;
+	assert.equal(matching.unchanged, 0);
+	assert.deepEqual(
+		matching.refused.map((r) => r.key),
+		['bio']
+	);
 });
 
 test('a plan digest changes when the field definitions change, so a saved plan drifts', () => {

@@ -46,6 +46,13 @@
 		}
 	}
 
+	// The recovery for a key that cannot verify is a new passkey, not an email
+	// link: a link signs the member in but never authorizes this change while a
+	// passkey is on the account.
+	const UNVERIFIED =
+		'Changing your email needs a passkey that checks your PIN, fingerprint or face, and some security keys cannot. Add a passkey that can under Passkeys on this page, then confirm with it here.';
+	const RETRY = 'The passkey did not sign you in. Try again.';
+
 	// A passkey sign-in mints a fresh session and comes straight back here.
 	async function withPasskey() {
 		error = '';
@@ -58,13 +65,33 @@
 					body: JSON.stringify(body)
 				});
 			const opts = await post({ step: 'options' });
-			if (!opts.ok) throw new Error('options');
-			const response = await startAuthentication({ optionsJSON: await opts.json() });
+			if (!opts.ok) {
+				error = opts.status === 429 ? 'Too many sign-in attempts. Wait a few minutes.' : RETRY;
+				return;
+			}
+			let response;
+			try {
+				response = await startAuthentication({ optionsJSON: await opts.json() });
+			} catch {
+				// The browser refuses a key without user verification before anything
+				// reaches the server, so this path says it as well as the refusal does.
+				error = `No passkey was used. ${UNVERIFIED}`;
+				return;
+			}
 			const done = await post({ step: 'verify', response, callbackUrl: returnTo });
-			if (!done.ok) throw new Error('verify');
+			if (!done.ok) {
+				const { error: reason } = await done.json().catch(() => ({ error: '' }));
+				error =
+					done.status === 429
+						? 'Too many sign-in attempts. Wait a few minutes.'
+						: reason === 'user_verification'
+							? UNVERIFIED
+							: RETRY;
+				return;
+			}
 			location.assign((await done.json()).redirect);
 		} catch {
-			error = 'The passkey did not sign you in. Try again.';
+			error = RETRY;
 		} finally {
 			busy = false;
 		}

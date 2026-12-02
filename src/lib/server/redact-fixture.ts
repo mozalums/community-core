@@ -28,7 +28,7 @@ export const DENIED_FIXTURE: Record<string, string> = {
 export const KEPT_FIXTURE: Record<string, string> = {
 	path: '/members',
 	outcome: 'expired',
-	smtpUser: 'no-reply@example.org'
+	smtpHost: 'smtp.example.org'
 };
 
 /** Every denied value that appears verbatim in `out`. */

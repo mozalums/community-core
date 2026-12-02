@@ -11,7 +11,7 @@ import { test, mock } from 'node:test';
 
 const incr = mock.fn(async () => 1);
 mock.module('$lib/server/redis', {
-	namedExports: { redis: { incr, expire: async () => 1 } }
+	namedExports: { redis: { incrExpire: incr, expire: async () => 1 } }
 });
 
 const {
@@ -20,11 +20,12 @@ const {
 	issueCookieValue,
 	cookieValid,
 	passwordMatches,
-	GATE_COOKIE_NAME
+	gateCookieName
 } = await import('./site-gate');
 
 const PASSWORD = 'open sesame';
-const OPTS = { secure: true, domain: '.example.org' };
+const OPTS = { secure: true };
+const GATE_COOKIE = gateCookieName(OPTS.secure);
 
 function config(overrides: Record<string, string | undefined> = {}) {
 	return parseGateConfig({ SITE_GATE: 'password', SITE_GATE_PASSWORD: PASSWORD, ...overrides });
@@ -38,7 +39,7 @@ function event(pathname: string, init: RequestInit = {}, cookie?: string) {
 		params: {},
 		locals: {},
 		getClientAddress: () => '203.0.113.7',
-		cookies: { get: (name: string) => (name === GATE_COOKIE_NAME ? cookie : undefined) },
+		cookies: { get: (name: string) => (name === GATE_COOKIE ? cookie : undefined) },
 		request: new Request(url, init)
 	};
 }
@@ -116,6 +117,21 @@ test('the exemption is exact, so an encoded variant does not walk past it', asyn
 	}
 });
 
+// The redirect target is the request's own pathname, and `//evil.example` is a
+// pathname the URL parser hands back intact. Sent as Location, it is a
+// protocol-relative URL for another host.
+test('the right password on //evil.example redirects home, not off-site', async () => {
+	const handle = createSiteGate(config(), OPTS);
+	for (const path of ['//evil.example', '//evil.example/x?y=1']) {
+		const response = await handle({
+			event: event(path, post(`gate-password=${encodeURIComponent(PASSWORD)}`)),
+			resolve
+		} as never);
+		assert.equal(response.status, 303);
+		assert.equal(response.headers.get('location'), '/', `${path} redirected off-site`);
+	}
+});
+
 test('the right password sets a cookie and redirects back to where you were', async () => {
 	const handle = createSiteGate(config(), OPTS);
 	const response = await handle({
@@ -127,10 +143,13 @@ test('the right password sets a cookie and redirects back to where you were', as
 	assert.equal(response.headers.get('location'), '/members?q=ravi');
 
 	const cookie = response.headers.get('set-cookie') ?? '';
-	assert.ok(cookie.startsWith(`${GATE_COOKIE_NAME}=`));
-	for (const flag of ['HttpOnly', 'SameSite=Lax', 'Secure', 'Domain=.example.org', 'Path=/']) {
+	// B36 R4: host-only and __Host- prefixed, like the session cookie.
+	assert.ok(cookie.startsWith('__Host-community_gate='), cookie);
+	assert.doesNotMatch(cookie, /Domain=/i);
+	for (const flag of ['HttpOnly', 'SameSite=Lax', 'Secure', 'Path=/']) {
 		assert.ok(cookie.includes(flag), `cookie is missing ${flag}`);
 	}
+	assert.equal(gateCookieName(false), 'community_gate', 'plain-http dev cannot carry the prefix');
 });
 
 test('the wrong password sets no cookie', async () => {

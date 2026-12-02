@@ -25,10 +25,11 @@
 #   deploy/deploy.sh --yes        # automation (implied when stdin is not a TTY)
 #   deploy/deploy.sh --dry-run    # print the plan, change nothing
 #   deploy/deploy.sh --rollback   # back to the commit this last replaced
+#   deploy/deploy.sh --check-isolation   # audit this account, change nothing
 #
 # Exit codes are distinct so a caller can tell what went wrong without parsing
 # prose: 1 usage, 2 precondition, 3 fetch/auth, 4 config, 5 migration,
-# 6 build or start, 7 post-deploy verification.
+# 6 build or start, 7 post-deploy verification, 8 dev data reset.
 
 set -euo pipefail
 
@@ -106,7 +107,21 @@ if [[ -f "$LOREM_DEPLOY_ROOT/deploy/deploy.env" ]]; then
 fi
 
 readonly E_USAGE=1 E_PRECONDITION=2 E_FETCH=3 E_CONFIG=4
-readonly E_MIGRATE=5 E_START=6 E_VERIFY=7
+readonly E_MIGRATE=5 E_START=6 E_VERIFY=7 E_RESET=8
+
+# What this deployment is, as deploy.env declares it and nothing else does. Read
+# in a subshell that starts with the variable unset, so a value exported in an
+# operator's shell or a CI runner cannot turn production into dev: on dev a
+# deploy deletes every member and loads a tracked settings file.
+DEPLOY_ENVIRONMENT=$(
+	unset LOREM_ENVIRONMENT
+	if [[ -f "$LOREM_DEPLOY_ROOT/deploy/deploy.env" ]]; then
+		# shellcheck disable=SC1091
+		. "$LOREM_DEPLOY_ROOT/deploy/deploy.env" >/dev/null 2>&1
+	fi
+	printf '%s' "${LOREM_ENVIRONMENT:-}"
+)
+readonly DEPLOY_ENVIRONMENT
 
 # The same defaults docker-compose.yml substitutes, so a host that sets nothing
 # gets what it has always had, and one that sets LOREM_SECRETS_DIR moves the
@@ -124,10 +139,13 @@ readonly PG_SECRETS_FILE=$SECRETS_DIR/postgres.env
 #
 # Keep secrets out of docker-compose.yml substitutions: a `${SMTP_PASSWORD}` there
 # would resolve into `docker compose config` output.
-COMPOSE=(--env-file "$SECRETS_FILE")
+COMPOSE_BASE=(--env-file "$SECRETS_FILE")
 [[ -f "$LOREM_DEPLOY_ROOT/deploy/deploy.env" ]] &&
-	COMPOSE+=(--env-file "$LOREM_DEPLOY_ROOT/deploy/deploy.env")
-readonly COMPOSE
+	COMPOSE_BASE+=(--env-file "$LOREM_DEPLOY_ROOT/deploy/deploy.env")
+readonly COMPOSE_BASE
+# A dev deployment prepends its tracked settings file once check_config has
+# validated it (layer_dev_settings), so it sits under both files above.
+COMPOSE=("${COMPOSE_BASE[@]}")
 # Must match the service key in docker-compose.yml: `compose logs` on a name
 # that is not there prints its own error instead of the logs, on the one path
 # where the logs are the whole point.
@@ -141,17 +159,24 @@ readonly HEALTH_URL=$PROBE_ORIGIN/healthz
 readonly SITE_URL=$PROBE_ORIGIN/
 readonly HEALTH_TIMEOUT=${LOREM_HEALTH_TIMEOUT:-120}
 
-# The deploying user owns the checkout but not the docker socket or the secrets
-# file, and on a shared host both stay root-owned: adding the user to the docker
-# group would hand them root over every tenant's containers, and the secrets file
-# is 0600 root:root because compose is the only thing that needs to read it. So
-# git runs as the user, keeping the work tree's ownership intact, and exactly two
-# operations borrow sudo — talking to the daemon, and reading that one file.
+# Which daemon builds and runs the stack. `rootless`: this account's own dockerd,
+# started by its systemd user unit, so the repository's Dockerfile and migration
+# run with this account's rights and no more, and the account owns its secrets.
+# No sudo is ever invoked. `sudo`: the host's root daemon and root-owned secrets,
+# reached through sudo. Whoever controls the deployed commit then controls a
+# root-equivalent process, so it is an opt-in, never a fallback.
+readonly DOCKER_MODE=${LOREM_DOCKER_MODE:-rootless}
 DOCKER=(docker)
 PRIV=()
+# Set by check_peers: the daemon's containers and the peer paths it proved
+# unreadable. Set by check_project: the compose project they must all belong to.
+INVENTORY=''
+PEERS=()
+PROJECT=''
 
 
 REF=origin/main
+REF_GIVEN=0
 ASSUME_YES=0
 DRY_RUN=0
 DO_MIGRATE=1
@@ -159,6 +184,13 @@ DO_VERIFY=1
 ROLLBACK=0
 QUIET=0
 GATE_ON=0
+CHECK_ISOLATION=0
+# Set by run_migrations and verify_gate when their check ran and passed, never
+# when an option skipped it. reset_dev_data requires both.
+MIGRATED=0
+VERIFIED=0
+# Set once checkout_target has moved the tree to the deploy's target.
+CHECKED_OUT=0
 
 # ---------------------------------------------------------------- output ----
 
@@ -198,13 +230,17 @@ Options:
       --rollback    Redeploy the commit this script last replaced.
       --no-migrate  Skip the migration step. Only when you know the schema
                     is already current; the app will not tell you if it is not.
-      --no-verify   Skip the post-deploy checks. Not recommended.
+                    Refused on dev, whose deploy resets the data afterward.
+      --no-verify   Skip the post-deploy checks. Not recommended. Refused on dev.
+      --check-isolation
+                    Audit this account's isolation from the other
+                    environment, sudo included, and exit. Deploys nothing.
   -q, --quiet       Warnings and errors only.
       --no-color    Disable colour. NO_COLOR is honoured too.
   -h, --help        This.
 
 Exit codes:
-  0 success   2 precondition   4 config      6 build/start
+  0 success   2 precondition   4 config      6 build/start   8 dev reset
   1 usage     3 fetch/auth     5 migration   7 verification
 EOF
 }
@@ -218,11 +254,13 @@ while [[ $# -gt 0 ]]; do
 		--ref)
 			[[ $# -ge 2 ]] || die $E_USAGE "--ref needs a value." "Example: --ref v1.2.0"
 			REF=$2
+			REF_GIVEN=1
 			shift
 			;;
 		--rollback) ROLLBACK=1 ;;
 		--no-migrate) DO_MIGRATE=0 ;;
 		--no-verify) DO_VERIFY=0 ;;
+		--check-isolation) CHECK_ISOLATION=1 ;;
 		-q | --quiet) QUIET=1 ;;
 		--no-color) C_RED='' C_YELLOW='' C_GREEN='' C_DIM='' C_OFF='' ;;
 		-h | --help)
@@ -233,6 +271,38 @@ while [[ $# -gt 0 ]]; do
 	esac
 	shift
 done
+
+# sshd sets SSH_ORIGINAL_COMMAND only under a forced command, to whatever the
+# client asked to run. forced-command.sh parses it into --ref, but an
+# authorized_keys line naming this script directly would otherwise drop it and
+# deploy the tip of origin/main, while the caller that sent a commit reads the
+# exit 0 as that commit deployed. So a request is honored or refused here as
+# well, never ignored, whichever line the host carries.
+ssh_request=${SSH_ORIGINAL_COMMAND-}
+if [[ -n $ssh_request ]]; then
+	[[ $ssh_request =~ ^[0123456789abcdef]{40}$ ]] || die $E_USAGE \
+		"SSH_ORIGINAL_COMMAND is set and is not a full commit SHA, so the commit to deploy is unknown." \
+		"A deploy key sends one 40-character lowercase SHA or no command at all. Nothing was changed."
+	((ROLLBACK)) && die $E_USAGE \
+		"--rollback is refused with a commit in SSH_ORIGINAL_COMMAND: the two name different commits." \
+		"Nothing was changed."
+	((REF_GIVEN)) && [[ $REF != "$ssh_request" ]] && die $E_USAGE \
+		"--ref $REF and SSH_ORIGINAL_COMMAND $ssh_request name different commits." \
+		"Nothing was changed."
+	REF=$ssh_request
+fi
+
+# A dev deploy ends by emptying the database, and only a build that migrated the
+# previous build's data and verified as running may do that. Refused here,
+# before anything is fetched or touched, rather than skipping the reset: a
+# deploy that silently stopped resetting would leave dev on whatever data the
+# last full deploy seeded.
+if [[ $DEPLOY_ENVIRONMENT == dev ]] && ! ((DO_MIGRATE && DO_VERIFY)); then
+	die $E_USAGE \
+		"--no-migrate and --no-verify are refused on dev: deploy/deploy.env sets LOREM_ENVIRONMENT=dev." \
+		"Every dev deploy resets the data, and only after the migrations ran and the" \
+		"running build verified. Nothing was changed. Run the deploy without them."
+fi
 
 # A pipeline or a cron job has nobody to answer the prompt.
 [[ -t 0 ]] || ASSUME_YES=1
@@ -396,16 +466,224 @@ warm_sudo() {
 	sudo -v 2>/dev/null
 }
 
-resolve_privileges() {
+# The tests run this on macOS, whose stat has no -c, and the host is Linux.
+# Both read the raw st_mode and keep every permission bit, setuid, setgid and
+# sticky included; BSD's '%Lp' drops those, so 1600 would pass for 600.
+mode_owner() {
+	local raw owner mode
+	if read -r raw owner < <(stat -c '%f %u' -- "$1" 2>/dev/null) && [[ $raw =~ ^[0-9a-f]+$ ]]; then
+		mode=$((16#$raw))
+	elif read -r raw owner < <(stat -f '%p %u' -- "$1" 2>/dev/null) && [[ $raw =~ ^[0-7]+$ ]]; then
+		mode=$((8#$raw))
+	else
+		return 1
+	fi
+	[[ $owner =~ ^[0-9]+$ ]] || return 1
+	printf '%o %s\n' $((mode & 07777)) "$owner"
+}
+
+# The object a path names, after symlinks, so two spellings of one file count once.
+object_id() {
+	stat -L -c '%d:%i' -- "$1" 2>/dev/null || stat -L -f '%d:%i' -- "$1" 2>/dev/null
+}
+
+# The whole value has to be accounted for before any entry is examined: entries
+# separated by spaces, and no other whitespace or control byte anywhere. A
+# newline would end 'read' early and leave the rest unchecked, so a valid first
+# line could certify a peer path nobody looked at.
+peer_list_parses() {
+	local LC_ALL=C
+	PEER_LIST_ERROR=
+	[[ $1 == *[[:cntrl:]]* ]] || return 0
+	PEER_LIST_ERROR="LOREM_PEER_PATHS holds a newline, tab or other control character; it takes three paths separated by spaces on one line, and no path may contain one."
+	return 1
+}
+
+# A denied path still has to name one resource, or two spellings of one hidden
+# directory would cover for a peer nobody examined. Links are followed as far as
+# the account can see, so the identity is the last directory it reaches plus the
+# names below it: equal for two routes into one hidden directory, and a visible
+# link into a hidden one cannot pass as a separate resource.
+#
+# The walk follows kernel lookup, not string rules: '.', '..' and a trailing
+# slash each need the object reached so far to be a directory this account can
+# search, so 'file/..' and 'file/' fail here as ENOTDIR does in open(2). The
+# result is then checked against the kernel's own lookup of the original path:
+# a resolved identity must be the object stat reaches, and a denied one must be
+# where stat stops with EACCES. Without that, a refused read on a path that
+# names nothing would read as a protected peer file.
+#
+# Every byte of the path and of each link target reaches the walk: a name may
+# hold a newline, which read and command substitution would cut, and an
+# identity built from what was left would certify a path nobody examined. Error
+# text is matched only at its end, where the errno string sits, because the
+# file name printed before it is the peer's to choose.
+#
+# Sets PEER_ID rather than printing it, so a name ending in a newline survives.
+# Returns 1 for a lookup that names nothing (a missing component, or a
+# non-directory where one is needed) and 3 where the walk cannot settle it.
+peer_identity() {
+	local resolved='' c cand target err hops=0 suffix='' parts=() rest=()
+	PEER_ID=''
+	split_lookup "$1"
+	while ((${#parts[@]})); do
+		c=${parts[0]} parts=("${parts[@]:1}")
+		[[ -z $c ]] && continue
+		if [[ $c == / || $c == . || $c == .. ]]; then
+			[[ -d ${resolved:-/} ]] || return 1
+			[[ $c == / ]] && continue
+			[[ -x ${resolved:-/} ]] || return 3
+			[[ $c == . ]] || resolved=${resolved%/*}
+			continue
+		fi
+		cand=$resolved/$c
+		if [[ -L $cand ]]; then
+			((++hops <= 40)) || return 3
+			target=$(readlink -n -- "$cand" && printf x) || return 3
+			target=${target%x}
+			[[ -n $target ]] || return 3
+			[[ $target != /* ]] || resolved=''
+			rest=("${parts[@]}")
+			split_lookup "$target"
+			parts+=("${rest[@]}")
+		elif err=$(ls -d -- "$cand" 2>&1); then
+			resolved=$cand
+		elif [[ $err == *[Pp]ermission\ denied ]]; then
+			suffix=$c
+			for c in "${parts[@]}"; do
+				[[ -z $c || $c == . || $c == / ]] && continue
+				[[ $c != .. ]] || return 3
+				suffix+=/$c
+			done
+			break
+		else
+			return 1
+		fi
+	done
+	target=$(object_id "${resolved:-/}") && [[ -n $target ]] || return 3
+	if [[ -z $suffix ]]; then
+		[[ -e $1 && $(object_id "$1") == "$target" ]] || return 3
+	else
+		# stat failing rules out an existing leaf that is merely unreadable, so a
+		# refused open can only be the lookup stopping at a closed directory.
+		# ls is no use here: BSD ls -L falls back to lstat when stat fails.
+		[[ ! -e $1 ]] || return 3
+		err=$({ : <"$1"; } 2>&1) && return 3
+		[[ $err == *[Pp]ermission\ denied ]] || return 3
+	fi
+	PEER_ID=$target/$suffix
+}
+
+# Splits a pathname into parts for peer_identity, by expansion rather than
+# read, which stops at the first newline. A trailing slash becomes a '/' part,
+# which no file name can be, so the walk still demands a directory.
+split_lookup() {
+	local s=${1#/}
+	parts=()
+	while [[ $s == */* ]]; do
+		parts+=("${s%%/*}")
+		s=${s#*/}
+	done
+	parts+=("$s")
+	[[ $1 != */ || $1 == / ]] || parts+=(/)
+}
+
+# Exact membership: a space-joined string would let one identity holding a
+# space match part of another.
+contains() {
+	local needle=$1 item
+	shift
+	for item; do [[ $item == "$needle" ]] && return 0; done
+	return 1
+}
+
+# Absolute, with no '.', '..', empty or trailing component: the one spelling
+# that names the same object whoever resolves it and from wherever.
+normal_path() {
+	[[ $1 == /?* && $1 != */ && $1 != *//* && /$1/ != */./* && /$1/ != */../* ]]
+}
+
+# Compose resolves a relative env_file or bind source from core's directory and
+# this script runs from the deployed checkout, so in the pinned layout a relative
+# path would have the checks below inspect one object and compose mount another.
+require_own_paths() {
+	local var
+	for var in LOREM_SECRETS_DIR LOREM_BACKUP_DIR; do
+		[[ -z ${!var:-} ]] || normal_path "${!var}" || die $E_CONFIG \
+			"$var is '${!var}', which is not a normalized absolute path." \
+			"docker compose resolves it from $CORE_ROOT and this script from $REPO_ROOT," \
+			"so the two would check and use different paths. Set it to the absolute path in deploy/deploy.env."
+	done
+}
+
+resolve_rootless() {
+	require_own_paths
+	local runtime=${XDG_RUNTIME_DIR:-/run/user/$EUID} socket
+	if [[ -n ${DOCKER_HOST:-} ]]; then
+		[[ $DOCKER_HOST == unix://* ]] || die $E_PRECONDITION \
+			"DOCKER_HOST is $DOCKER_HOST, which is not a unix socket." \
+			"A rootless daemon listens in this account's runtime directory: unset" \
+			"DOCKER_HOST, or set it to unix://$runtime/docker.sock."
+		socket=${DOCKER_HOST#unix://}
+	else
+		socket=$runtime/docker.sock
+	fi
+	[[ -S $socket ]] || die $E_PRECONDITION \
+		"No rootless docker socket at $socket." \
+		"This account's own daemon is not running. Start it as this account with" \
+		"'systemctl --user enable --now docker' (docs/deployment.md, Rootless accounts)." \
+		"To use the host's root daemon through sudo instead, which is the less" \
+		"isolated choice, set LOREM_DOCKER_MODE=sudo in deploy/deploy.env."
+	export DOCKER_HOST="unix://$socket"
+
+	local security
+	security=$(docker info --format '{{range .SecurityOptions}}{{.}} {{end}}' 2>/dev/null) || die $E_PRECONDITION \
+		"Cannot reach the docker daemon at $socket." \
+		"Check 'systemctl --user status docker' and 'journalctl --user -u docker'."
+	# The socket alone proves nothing: a DOCKER_HOST naming the root daemon's
+	# socket, reachable through the docker group, passes every check above.
+	[[ $security == *name=rootless* ]] || die $E_PRECONDITION \
+		"The daemon at $socket is not rootless, so it builds and runs as root." \
+		"Point DOCKER_HOST at this account's own daemon, or opt into the root" \
+		"daemon with LOREM_DOCKER_MODE=sudo in deploy/deploy.env."
+	say "  docker: rootless, $socket"
+
+	local file mode owner
+	for file in "$SECRETS_FILE" "$PG_SECRETS_FILE"; do
+		[[ -r $file ]] || die $E_CONFIG \
+			"Cannot read $file as $(id -un)." \
+			"In the rootless layout this account owns its secrets and nothing uses" \
+			"sudo. Have the operator run: chown $(id -un): $file && chmod 600 $file"
+		read -r mode owner <<<"$(mode_owner "$file")"
+		[[ $owner == "$EUID" && $mode == 600 ]] || die $E_CONFIG \
+			"$file is mode ${mode:-?}, owner uid ${owner:-?}; expected 600 and uid $EUID." \
+			"Another account that can read it can sign in as anyone on this site." \
+			"Fix with: chown $(id -un): $file && chmod 600 $file"
+	done
+
+	local dumps=${LOREM_BACKUP_DIR:-/var/backups/lorem-host}
+	[[ -d $dumps && ! -L $dumps ]] || die $E_CONFIG \
+		"The dumps directory $dumps is not a directory." \
+		"In the rootless layout this account owns its dumps. As $(id -un): mkdir -m 700 <dir>," \
+		"then set LOREM_BACKUP_DIR=<dir> in deploy/deploy.env."
+	read -r mode owner <<<"$(mode_owner "$dumps")"
+	[[ $owner == "$EUID" && $mode == 700 ]] || die $E_CONFIG \
+		"$dumps is mode ${mode:-?}, owner uid ${owner:-?}; expected 700 and uid $EUID." \
+		"The dumps hold every member's data, and the backup container writes them as this account." \
+		"Fix with: chown $(id -un): $dumps && chmod 700 $dumps"
+}
+
+resolve_sudo() {
+	require_own_paths
+	say "  docker: the host's root daemon, through sudo (LOREM_DOCKER_MODE=sudo)"
 	if ! docker info >/dev/null 2>&1; then
 		if warm_sudo && sudo docker info >/dev/null 2>&1; then
 			DOCKER=(sudo docker)
 		else
 			die $E_PRECONDITION \
 				"Cannot reach the docker daemon, with or without sudo." \
-				"This user is not in the docker group, which is correct on a shared" \
-				"host: that group is root over every tenant's containers. So the" \
-				"deploy needs sudo. Grant NOPASSWD for docker, or run 'sudo -v' first."
+				"LOREM_DOCKER_MODE=sudo needs sudo for docker, or 'sudo -v' first." \
+				"The rootless layout needs neither (docs/deployment.md, Rootless accounts)."
 		fi
 	fi
 
@@ -419,6 +697,149 @@ resolve_privileges() {
 				"user has sudo; do not loosen the file's mode to work around this."
 		fi
 	fi
+}
+
+resolve_privileges() {
+	case $DOCKER_MODE in
+		rootless)
+			resolve_rootless
+			check_peers
+			;;
+		sudo) resolve_sudo ;;
+		*) die $E_CONFIG \
+			"LOREM_DOCKER_MODE is '$DOCKER_MODE', which is neither 'rootless' nor 'sudo'." \
+			"Leave it unset for rootless, the default." ;;
+	esac
+}
+
+# Dev and production run as two accounts on one host so that a compromised
+# checkout costs one environment. That holds only while each account is shut out
+# of the other's files and the other's containers, which is the host's state
+# rather than this repository's, so every deploy asks again. Each answer must be
+# positive evidence: a docker that cannot list, a compose that cannot name its
+# project, or a peer list that names nothing refuses rather than passing.
+# LOREM_PEER_PATHS names the other environment's secrets, volumes and dumps.
+#
+# Split in two because only half of it is the account's. check_peers reads the
+# host and runs before anything else. check_project asks compose which project
+# the containers must belong to, and compose's answer depends on the tree's
+# tracked files and dev's settings layer, so it runs inside check_config: on
+# the tree that will start, once that layer is validated. Asked of the tree on
+# disk instead, a refused checkout would stop --rollback, and dev's overlay
+# could not resolve its password.
+check_peers() {
+	local wrong=() path
+
+	INVENTORY=$("${DOCKER[@]}" ps -a --format '{{.Names}} {{.Label "com.docker.compose.project"}}') ||
+		die $E_PRECONDITION \
+			"'docker ps -a' failed on this account's daemon, so nothing shows which containers it holds." \
+			"Check 'systemctl --user status docker' and re-run."
+
+	# The list is positional, one path per peer resource, because the evidence
+	# has to cover all three: a list that omits the dumps, or names the secrets
+	# file twice under different spellings, would certify a peer nobody examined.
+	local roles=('secrets file' 'volumes directory' 'dumps directory') seen=() ids=() i role id rc PEER_ID
+	PEERS=()
+	if peer_list_parses "${LOREM_PEER_PATHS:-}"; then
+		read -ra PEERS <<<"${LOREM_PEER_PATHS:-}"
+	fi
+	if [[ -n ${PEER_LIST_ERROR:-} ]]; then
+		wrong+=("$PEER_LIST_ERROR")
+	elif ((${#PEERS[@]} == 0)); then
+		wrong+=(
+			"LOREM_PEER_PATHS is empty, so nothing shows that $(id -un) cannot read the other environment's"
+			"secrets, volumes and dumps. Set it in deploy/deploy.env (docs/deployment.md, Rootless accounts).")
+	elif ((${#PEERS[@]} != ${#roles[@]})); then
+		wrong+=("LOREM_PEER_PATHS names ${#PEERS[@]} path(s); it takes exactly three, in order: the other" \
+			"environment's secrets file, volumes directory and dumps directory.")
+	fi
+	for i in "${!PEERS[@]}"; do
+		path=${PEERS[i]} role=${roles[i]:-}
+		if [[ $path != /* ]]; then
+			wrong+=("$path in LOREM_PEER_PATHS is not an absolute path.")
+		elif ! normal_path "$path"; then
+			wrong+=("$path in LOREM_PEER_PATHS is not normalized; write it without '.', '..', or repeated or trailing slashes.")
+		elif [[ " ${seen[*]-} " == *" $path "* ]]; then
+			wrong+=("$path appears more than once in LOREM_PEER_PATHS; each resource needs its own path.")
+		else
+			seen+=("$path")
+			peer_identity "$path" && rc=0 || rc=$?
+			id=$PEER_ID
+			if ((rc == 1)); then
+				# A typo here would otherwise pass for isolation forever.
+				wrong+=("$path does not exist, so checking it proves nothing: a component is missing, or a file stands where the path needs a directory. Correct LOREM_PEER_PATHS.")
+			elif ((rc != 0)); then
+				wrong+=("$(id -un) cannot establish what $path in LOREM_PEER_PATHS names (a link loop, an unreadable link, or '..' below a directory it cannot enter). Name the resource by its plain path.")
+			elif contains "$id" ${ids[@]+"${ids[@]}"}; then
+				wrong+=("$path is the same file as another entry in LOREM_PEER_PATHS; each resource needs its own path.")
+			elif [[ $id != */ ]]; then
+				: # Behind a directory this account cannot enter, so nothing below it is reachable.
+			elif [[ $role == 'secrets file' ]]; then
+				if [[ -d $path ]]; then
+					wrong+=("$path is a directory, but the first entry in LOREM_PEER_PATHS is the other environment's secrets file.")
+				elif [[ -r $path ]]; then
+					wrong+=("$path belongs to the other environment and $(id -un) can read it.")
+				fi
+			elif [[ -n $role && ! -d $path ]]; then
+				wrong+=("$path is not a directory, but entry $((i + 1)) in LOREM_PEER_PATHS is the other environment's $role.")
+			elif [[ -r $path || -x $path ]]; then
+				# Search permission without read still opens any child whose name is known.
+				wrong+=("$path belongs to the other environment and $(id -un) can list or enter it.")
+			fi
+			[[ -z $id ]] || ids+=("$id")
+		fi
+	done
+
+	((${#wrong[@]} == 0)) || die $E_PRECONDITION "The isolation check failed for $(id -un):" "${wrong[@]}" \
+		"Nothing was changed. Fix the host (docs/deployment.md, Rootless accounts) and re-run."
+}
+
+check_project() {
+	local wrong=() config name label
+
+	config=$(compose config 2>/dev/null) || die $E_PRECONDITION \
+		"'docker compose config' failed, so the project this account deploys is unknown." \
+		"Run '${DOCKER[*]} compose ${COMPOSE[*]} config' from $CORE_ROOT to see why."
+	# Asked of compose, because COMPOSE_PROJECT_NAME may come from any of the
+	# files it reads, and the label is what compose stamped on each container.
+	PROJECT=$(sed -n 's/^name: //p' <<<"$config" | head -1)
+	[[ -n $PROJECT ]] || die $E_PRECONDITION \
+		"'docker compose config' printed no project name." \
+		"Compose v2 always prints one; check '${DOCKER[*]} compose version'."
+
+	while read -r name label; do
+		[[ -z $name || $label == "$PROJECT" ]] ||
+			wrong+=("This account's daemon shows container $name, of project '${label:-none}', not '$PROJECT'.")
+	done <<<"$INVENTORY"
+	((${#wrong[@]} == 0)) || die $E_PRECONDITION "The isolation check failed for $(id -un):" "${wrong[@]}" \
+		"Nothing was changed. Fix the host (docs/deployment.md, Rootless accounts) and re-run."
+	say "  separated: only project '$PROJECT' on this daemon, ${#PEERS[@]} peer path(s) unreadable"
+}
+
+# The isolation audit, run by hand as each environment's account. It adds the
+# one probe a deploy never makes, `sudo -n true`: a deploy that invoked sudo, even
+# to prove it fails, would put sudo back on the path rootless exists to take it
+# off, and an account outside sudoers mails root an incident on every attempt.
+audit_isolation() {
+	step "Isolation"
+	[[ $EUID -ne 0 ]] || die $E_PRECONDITION "Running as root, which is not isolated from anything." \
+		"Run as the environment's own account."
+	[[ $DOCKER_MODE == rootless ]] || die $E_PRECONDITION \
+		"LOREM_DOCKER_MODE is '$DOCKER_MODE', so this account deploys through the host's root daemon." \
+		"Only the rootless layout can be isolated (docs/deployment.md, Rootless accounts)."
+	resolve_rootless
+	check_peers
+	# The checked-out tree, layered as a deploy of it would be: the audit
+	# certifies the project this checkout runs.
+	check_secrets_readable
+	layer_dev_settings
+	check_project
+	if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+		die $E_PRECONDITION "The isolation check failed for $(id -un):" \
+			"'sudo -n true' succeeds, so a deploy from this account can reach root." \
+			"Remove its sudoers grant and re-run."
+	fi
+	say "  isolated: no sudo, only project '$PROJECT' on this daemon, ${#PEERS[@]} peer path(s) unreadable"
 }
 
 preflight() {
@@ -605,6 +1026,11 @@ show_plan() {
 		warn "migrations.ts changes in this range. The schema moves forward and"
 		warn "--rollback will NOT move it back."
 	fi
+
+	if [[ $DEPLOY_ENVIRONMENT == dev ]]; then
+		say ""
+		say "  dev: once verified, every table is emptied and re-seeded"
+	fi
 }
 
 # ---------------------------------------------------------------- config ----
@@ -616,21 +1042,450 @@ SECRETS_BLOB=''
 # Reads one key without sourcing the file: a secrets file is not a script, and
 # sourcing it would execute whatever a stray backtick happened to contain.
 env_value() {
-	local key=$1 line
-	line=$(grep -E "^[[:space:]]*${key}=" <<<"$SECRETS_BLOB" | tail -1) || return 1
+	blob_value "$1" "$SECRETS_BLOB"
+}
+
+blob_value() {
+	local key=$1 blob=$2 line
+	line=$(grep -E "^[[:space:]]*${key}=" <<<"$blob" | tail -1) || return 1
 	line=${line#*=}
 	line=${line%\"} line=${line#\"}
 	line=${line%\'} line=${line#\'}
 	printf '%s' "$line"
 }
 
-# The app throws on a bad SITE_GATE and refuses to boot, so checking the same
-# combinations here turns a restart-loop into a message, while the running
-# container is still untouched. Values are never printed — only their presence
-# and their allowed spellings.
-check_config() {
-	step "Checking $SECRETS_FILE"
+# A dev deployment's settings that are secrets nowhere (the tester password,
+# the Mailpit mail settings, the admin login account) live in the site's
+# repository, in deploy/dev.env beside its skin, so a change to them is a
+# commit that redeploys dev. Loaded only where deploy.env declares dev:
+# production checks out the same site repository, this file included, and
+# never reads it. The file has to declare dev itself as well, so values
+# committed there for production are refused rather than loaded.
+#
+# Layered under the secrets file, which wins on any key both set: compose takes
+# the last --env-file, and the dev overlay (deploy/mailpit.compose.yml) lists
+# the same two files in the same order as the containers' env_file. Prepended to
+# SECRETS_BLOB for the same reason, so every check below reads what the app will.
+layer_dev_settings() {
+	COMPOSE=("${COMPOSE_BASE[@]}")
+	[[ $DEPLOY_ENVIRONMENT == dev ]] || return 0
+	local skin file text declared layered
+	skin=$(compose_skin_dir) || die $E_CONFIG \
+		"Could not resolve SKIN_DIR the way compose does." \
+		"Run '${DOCKER[*]} compose config --quiet' to see why. Nothing was migrated or restarted."
+	skin=${skin%.}
+	file=$(skin_file "$skin")
+	if [[ ! -f $file ]]; then
+		say "  dev settings: none at $file"
+		return 0
+	fi
+	text=$(<"$file")
+	declared=$(file_declaration "$file") || die $E_CONFIG \
+		"Could not read the LOREM_ENVIRONMENT $file declares the way compose does." \
+		"Run '${DOCKER[*]} compose config --quiet' with it as an env_file to see why." \
+		"Nothing was migrated or restarted."
+	declared=${declared%.}
+	[[ $declared == dev ]] || die $E_CONFIG \
+		"$file sets LOREM_ENVIRONMENT=${declared:-<unset>}, not dev." \
+		"A tracked settings file is loaded only when it declares dev, so a production" \
+		"value committed to it never reaches a deployment. Nothing was migrated or restarted."
+	COMPOSE=(--env-file "$file" "${COMPOSE_BASE[@]}")
+	# The layer is itself an interpolation source, so a SKIN_DIR in it that no
+	# other source sets would point the overlay's env_file at a file nobody validated.
+	layered=$(compose_skin_dir) && [[ ${layered%.} == "$skin" ]] || die $E_CONFIG \
+		"$file changes the SKIN_DIR compose resolves, so the overlay would load a" \
+		"different settings file from the one checked here. Set SKIN_DIR in" \
+		"deploy/deploy.env or the account .env, not in $file. Nothing was migrated or restarted."
+	SECRETS_BLOB=$text$'\n'$SECRETS_BLOB
+	say "  dev settings: $file"
+}
 
+# SKIN_DIR as compose interpolates it into the overlay's env_file, asked of
+# compose itself over the same env files, environment and privilege as every
+# other compose call here, because dotenv quoting, inline comments,
+# interpolation and precedence are compose's to decide. Only SKIN_DIR leaves
+# the query, followed by a '.' so trailing whitespace survives $(...); empty
+# when no source sets it.
+# shellcheck disable=SC2016
+readonly SKIN_QUERY='services:
+  skin-query:
+    image: scratch
+    environment:
+      SKIN_DIR: "${SKIN_DIR:-}"
+'
+compose_skin_dir() {
+	command -v python3 >/dev/null 2>&1 || return 1
+	local json
+	json=$(compose -f - config --format json <<<"$SKIN_QUERY" 2>/dev/null) || return 1
+	python3 -I -c '
+import json, sys, unicodedata
+value = json.load(sys.stdin)["services"]["skin-query"].get("environment", {}).get("SKIN_DIR") or ""
+if any(unicodedata.category(c) == "Cc" for c in value):
+    sys.exit(3)
+sys.stdout.write(value + ".")
+' <<<"$json"
+}
+
+# The compose binary docker's own plugin lookup finds. Run directly rather than
+# as `docker compose`, it starts with only the PWD the declaration check pins:
+# through the CLI it would inherit whatever docker needs to reach its daemon
+# (DOCKER_HOST, HOME, PATH) plus the variables the CLI hands every plugin (a
+# per-call socket path, the CLI's own path), and compose interpolates an env
+# file from all of them. Client-side only, so no daemon and no sudo.
+compose_binary() {
+	local path
+	path=$(docker info --format '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}' 2>/dev/null) || true
+	[[ $path == /* && -x $path ]] || return 1
+	printf '%s' "$path"
+}
+
+# The LOREM_ENVIRONMENT a tracked settings file declares by itself: decoded with
+# compose-go v2.17.0's dotenv rules (export, quoting, escapes, comments, the
+# colon form, interpolation from earlier lines, the last assignment winning)
+# with nothing in scope but the file's own assignments. Compose cannot be asked
+# for that: every way of running it puts a PWD into the scope, from the working
+# directory when the environment has none, and a service env_file adds the
+# inferred project name, and either beats an assignment in the file. So the
+# rules are ported, and compose checks the port on every call: decoding the
+# file with PWD pinned empty and then nonempty, both must agree on every key,
+# or the file is refused (exit 4) rather than judged by a reader that differs
+# from the one the containers get. Only the declaration leaves python, followed
+# by '.' so trailing whitespace survives $(...).
+# shellcheck disable=SC2016
+readonly DECLARATION_PY='import json, re, subprocess, sys, unicodedata
+
+GO_SPACE = set('\''\t\n\v\f\r \x85\xa0     　'\'') | {chr(c) for c in range(0x2000, 0x200b)}
+LINE_SPACE = set('\''\t\v\f\r \x85\xa0'\'')
+EXPORT = re.compile(r'\''export[\t\n\f\r ]+'\'')
+ESCAPE = re.compile(r'\''(\\(?:[abcfnrtv$"\\]|0[0-9]{0,3}))'\'')
+NAME = '\''[_A-Za-z\u017f\u212a][_A-Za-z0-9\u017f\u212a]*'\''
+TEMPLATE = re.compile(r'\''\$(?:(?P<escaped>\$)|(?P<named>'\'' + NAME + r'\'')|{(?:(?P<braced>'\'' + NAME + r'\''(?::?[-+?](.*))?)}|(?P<invalid>)))'\'')
+OPERATORS = ('\'':?'\'', '\''?'\'', '\'':-'\'', '\''-'\'', '\'':+'\'', '\''+'\'')
+SIMPLE = re.compile(r'\''[_A-Za-z][_A-Za-z0-9]*'\'')
+
+
+class Refused(Exception):
+    pass
+
+
+def closing_brace(s):
+    depth, i = 0, 0
+    while i < len(s):
+        if s[i] == '\''}'\'':
+            depth -= 1
+            if depth == 0:
+                return i
+        if s[i] == '\''{'\'':
+            depth += 1
+            i += 1
+        i += 1
+    return -1
+
+
+def substitute(template, mapping):
+    def replace(match):
+        return replacement(match.group(0), mapping)
+    return TEMPLATE.sub(replace, template)
+
+
+def replacement(substring, mapping):
+    found = [(substring.find(op), op) for op in OPERATORS if substring.find(op) >= 0]
+    op = min(found)[1] if found else OPERATORS[0]
+    close = closing_brace(substring)
+    rest = '\'''\''
+    if close > -1:
+        rest, substring = substring[close + 1:], substring[:close + 1]
+    groups = TEMPLATE.match(substring).groupdict()
+    if groups['\''escaped'\'']:
+        return groups['\''escaped'\'']
+    name, braced = groups['\''named'\''] or '\'''\'', False
+    if not name:
+        name, braced = groups['\''braced'\''] or '\'''\'', True
+    if not name:
+        raise Refused('\''invalid template'\'')
+    if braced and op in name:
+        var, arg = name.split(op, 1)
+        value, present = mapping(var)
+        if op in ('\'':?'\'', '\''?'\''):
+            if not present or (op == '\'':?'\'' and value == '\'''\''):
+                substitute(arg, mapping)
+                raise Refused('\''required variable is missing'\'')
+        elif op in ('\'':-'\'', '\''-'\''):
+            if not present or (op == '\'':-'\'' and value == '\'''\''):
+                value = substitute(arg, mapping)
+        elif present and (op == '\''+'\'' or value != '\'''\''):
+            value = substitute(arg, mapping)
+        return value + substitute(rest, mapping)
+    return mapping(name)[0]
+
+
+def unescape(match):
+    text = match.group(0)
+    if text == '\''\\$'\'':
+        return '\''$$'\''
+    if text.startswith('\''\\0'\''):
+        digits = text[2:]
+        if len(digits) == 3 and all(c in '\''01234567'\'' for c in digits) and int(digits, 8) < 256:
+            return chr(int(digits, 8))
+        return '\''\\'\'' + digits
+    simple = {'\''a'\'': '\''\a'\'', '\''b'\'': '\''\b'\'', '\''f'\'': '\''\f'\'', '\''n'\'': '\''\n'\'', '\''r'\'': '\''\r'\'', '\''t'\'': '\''\t'\'', '\''v'\'': '\''\v'\'', '\''"'\'': '\''"'\'', '\''\\'\'': '\''\\'\''}
+    return simple.get(text[1], text)
+
+
+def is_key_char(c):
+    return c in '\''_.-[]'\'' or unicodedata.category(c)[0] in '\''LN'\''
+
+
+def decode(src, scope):
+    out = {}
+
+    def lookup(key):
+        if key in scope:
+            return scope[key], True
+        return out.get(key, '\'''\''), key in out
+
+    if src.startswith('\''﻿'\''):
+        src = src[1:]
+    while True:
+        pos = next((i for i, c in enumerate(src) if c not in GO_SPACE), -1)
+        if pos == -1:
+            return out
+        src = src[pos:]
+        if src[0] == '\''#'\'':
+            pos = src.find('\''\n'\'')
+            if pos == -1:
+                return out
+            src = src[pos:]
+            continue
+        if EXPORT.match(src):
+            src = src[len('\''export'\''):].lstrip('\'''\''.join(LINE_SPACE))
+        key, offset, inherited = None, None, False
+        for i, c in enumerate(src):
+            if c in LINE_SPACE:
+                continue
+            if c in '\''=:\n'\'':
+                key, offset, inherited = src[:i], i + 1, c == '\''\n'\''
+                break
+            if not is_key_char(c):
+                raise Refused('\''unexpected character in a variable name'\'')
+        if key is None:
+            key, offset, inherited = src, len(src), True
+        key = key.rstrip('\'''\''.join(GO_SPACE))
+        src = src[offset:].lstrip('\'''\''.join(LINE_SPACE))
+        if key == '\'''\'' or '\'' '\'' in key:
+            raise Refused('\''invalid key'\'')
+        if inherited:
+            value, present = lookup(key)
+            if present:
+                out[key] = value
+            continue
+        if not src or src[0] not in '\''"\'\'''\'':
+            value, _, src = src.partition('\''\n'\'')
+            value = value.split('\'' #'\'', 1)[0].rstrip('\'''\''.join(GO_SPACE))
+            out[key] = substitute(value, lookup)
+            continue
+        quote, chars, escaped, end = src[0], [], False, None
+        for i in range(1, len(src)):
+            c = src[i]
+            if c != quote:
+                if not escaped and c == '\''\\'\'':
+                    escaped = True
+                    continue
+                if escaped:
+                    escaped = False
+                    chars.append('\''\\'\'')
+                chars.append(c)
+                continue
+            if escaped:
+                escaped = False
+                chars.append(c)
+                continue
+            end = i
+            break
+        if end is None:
+            raise Refused('\''unterminated quoted value'\'')
+        value = '\'''\''.join(chars)
+        if quote == '\''"'\'':
+            value = substitute(ESCAPE.sub(unescape, value), lookup)
+        out[key] = value
+        src = src[end + 1:]
+
+
+def compose_view(binary, path, pwd, keys):
+    environment = {k: '\''${%s+=}${%s}'\'' % (k, k) for k in keys}
+    query = json.dumps({'\''services'\'': {'\''declaration'\'': {'\''image'\'': '\''scratch'\'', '\''environment'\'': environment}}})
+    result = subprocess.run([binary, '\''--env-file'\'', path, '\''-f'\'', '\''-'\'', '\''config'\'', '\''--format'\'', '\''json'\''],
+                            input=query.encode(), env={'\''PWD'\'': pwd}, capture_output=True)
+    if result.returncode != 0:
+        return None
+    got = json.loads(result.stdout)['\''services'\'']['\''declaration'\''].get('\''environment'\'') or {}
+    return {k: (v or '\'''\'').replace('\''$$'\'', '\''$'\'') for k, v in got.items()}
+
+
+def main(binary, path):
+    try:
+        with open(path, '\''rb'\'') as f:
+            src = f.read().decode('\''utf-8'\'')
+    except (OSError, UnicodeDecodeError):
+        return 1
+    try:
+        declared = decode(src, {}).get('\''LOREM_ENVIRONMENT'\'', '\'''\'')
+    except Refused:
+        return 1
+    for pwd in ('\'''\'', '\''/lorem-declaration'\''):
+        scope = {'\''PWD'\'': pwd}
+        try:
+            mine = {**decode(src, scope), **scope}
+        except Refused:
+            mine = None
+        keys = sorted({k for k in (mine or {}) if SIMPLE.fullmatch(k)} | {'\''LOREM_ENVIRONMENT'\''})
+        theirs = compose_view(binary, path, pwd, keys)
+        if mine is None or theirs is None:
+            if (mine is None) != (theirs is None):
+                return 4
+            continue
+        if {k: '\''='\'' + mine[k] if k in mine else '\'''\'' for k in keys} != {k: theirs.get(k, '\'''\'') for k in keys}:
+            return 4
+    if any(unicodedata.category(c) == '\''Cc'\'' for c in declared):
+        return 3
+    sys.stdout.write(declared + '\''.'\'')
+    return 0
+
+
+sys.exit(main(sys.argv[1], sys.argv[2]))'
+file_declaration() {
+	local binary
+	binary=$(compose_binary) || return 1
+	python3 -I -c "$DECLARATION_PY" "$binary" "$1" 2>/dev/null
+}
+
+# Where compose finds a path relative to the project directory, which is core's.
+skin_file() {
+	local skin=${1:-skin/default}
+	[[ $skin == /* ]] || skin=$CORE_ROOT/$skin
+	printf '%s' "$skin/deploy/dev.env"
+}
+
+# The environment compose hands each service, after its dotenv syntax,
+# interpolation, env_file order and environment: block have all resolved: the
+# answer the containers get, so a check reading it cannot pass a value the app
+# never sees, or miss one spelled differently in a file. One line per service
+# (`S<tab>name`) and one per checked key (`E<tab>service<tab>key<tab>value`).
+# Only the keys in EFFECTIVE_KEYS leave python, and SITE_GATE_PASSWORD only as
+# `set`: compose's output carries every secret, and none of it is printed or
+# held in this shell. A checked value holding a control character is refused
+# rather than encoded: a tab or newline in it would shift or split its record,
+# and every check below would then read a field that is not the value the
+# container gets (the SMTP client trims a leading tab and connects anyway).
+EFFECTIVE_ENV=''
+readonly EFFECTIVE_KEYS=(LOREM_ENVIRONMENT ORIGIN PUBLIC_BASE_DOMAIN SITE_GATE MAIL_TRANSPORT SMTP_HOST)
+# shellcheck disable=SC2016
+readonly EFFECTIVE_PY='
+import json, sys, unicodedata
+keys = sys.argv[1:]
+lines = []
+for name, service in (json.load(sys.stdin).get("services") or {}).items():
+    if any(unicodedata.category(c) == "Cc" for c in name):
+        print("a service name holds a control character")
+        sys.exit(3)
+    lines.append("S\t" + name)
+    env = service.get("environment") or {}
+    for key in keys:
+        if env.get(key) is None:
+            continue
+        value = str(env[key])
+        if any(unicodedata.category(c) == "Cc" for c in value):
+            print("%s in service %s holds a control character" % (key, name))
+            sys.exit(3)
+        lines.append("E\t%s\t%s\t%s" % (name, key, value))
+    if env.get("SITE_GATE_PASSWORD"):
+        lines.append("E\t%s\tSITE_GATE_PASSWORD\tset" % name)
+print("\n".join(lines))
+'
+
+resolve_effective_env() {
+	command -v python3 >/dev/null 2>&1 || die $E_PRECONDITION \
+		"python3 is not on PATH." \
+		"deploy.sh reads the configuration compose resolves for the containers" \
+		"with it. Install python3 (Ubuntu's python3-minimal is enough)."
+	local json
+	# --profile migrate, so the runner that migrates and resets is checked too.
+	json=$(compose --profile migrate config --format json 2>/dev/null) || return 1
+	local rc=0 out
+	out=$(python3 -I -c "$EFFECTIVE_PY" "${EFFECTIVE_KEYS[@]}" <<<"$json") || rc=$?
+	((rc != 3)) || die $E_CONFIG \
+		"The configuration compose resolved is refused: $out." \
+		"A tab, newline or other control character in it reaches the container but" \
+		"not this check intact. Remove it from deploy/deploy.env, the account .env" \
+		"or the tracked dev settings. Nothing was migrated or restarted."
+	((rc == 0)) || die $E_CONFIG \
+		"Could not read the configuration compose resolved." \
+		"Run '${DOCKER[*]} compose config --quiet' to check it."
+	EFFECTIVE_ENV=$out
+}
+
+# One key as compose resolves it for one service; non-zero when unset there.
+service_value() {
+	awk -F'\t' -v s="$1" -v k="$2" '
+		$1 == "E" && $2 == s && $3 == k { v = substr($0, length(s) + length(k) + 5); found = 1 }
+		END { if (!found) exit 1; printf "%s", v }' <<<"$EFFECTIVE_ENV"
+}
+
+app_value() { service_value "$APP_SERVICE" "$1"; }
+
+# On dev the tracked settings reach the containers through the Mailpit overlay's
+# env_file, not through deploy.sh. A dev host whose COMPOSE_FILE leaves the
+# overlay out would pass every check above on values its app never receives.
+require_dev_layer() {
+	[[ $DEPLOY_ENVIRONMENT == dev && ${#COMPOSE[@]} -gt ${#COMPOSE_BASE[@]} ]] || return 0
+	local service
+	for service in "$APP_SERVICE" migrate; do
+		[[ $(service_value "$service" LOREM_ENVIRONMENT || true) == dev ]] || die $E_CONFIG \
+			"The tracked dev settings do not reach the $service container." \
+			"Compose resolves no LOREM_ENVIRONMENT=dev for it, so the app and the reset" \
+			"would run without the settings this deploy checked. Set" \
+			"COMPOSE_FILE=docker-compose.yml:deploy/mailpit.compose.yml in deploy/deploy.env."
+	done
+}
+
+# Mailpit exists only in the dev overlay. Production's mail naming it, or
+# production loading that overlay, is a deployment whose sign-in links land in
+# a container nobody reads (or one that does not exist), and a successful
+# deploy would hide it until the first member could not sign in. Decided on
+# what compose resolves, so no spelling of the host or the file list gets past.
+refuse_dev_mail() {
+	[[ $DEPLOY_ENVIRONMENT == dev ]] && return 0
+	local hits
+	hits=$(awk -F'\t' '$1 == "S" && tolower($2) ~ /mailpit/' <<<"$EFFECTIVE_ENV")
+	[[ -z $hits ]] || refuse_mail_overlay
+	hits=$(awk -F'\t' '$1 == "E" && $3 == "SMTP_HOST" && tolower($4) ~ /mailpit/ { print $2 }' <<<"$EFFECTIVE_ENV")
+	[[ -z $hits ]] || die $E_CONFIG \
+		"SMTP_HOST resolves to the dev capture inbox for: $(tr '\n' ' ' <<<"$hits")on a deployment that is not dev." \
+		"deploy/deploy.env does not set LOREM_ENVIRONMENT=dev, so this is a real" \
+		"deployment and its sign-in mail would never reach a member. Point SMTP_HOST" \
+		"at the real relay."
+}
+
+# The overlay named outright, checked ahead of compose, whose own check of the
+# overlay's required password would otherwise answer first and less usefully.
+# refuse_dev_mail decides on the services compose resolves, whatever the spelling.
+refuse_named_overlay() {
+	[[ $DEPLOY_ENVIRONMENT == dev ]] && return 0
+	local files
+	files="$(env_value COMPOSE_FILE || true):${COMPOSE_FILE:-}"
+	[[ ${files,,} != *mailpit* ]] || refuse_mail_overlay
+}
+
+refuse_mail_overlay() {
+	die $E_CONFIG \
+		"COMPOSE_FILE loads deploy/mailpit.compose.yml on a deployment that is not dev." \
+		"That overlay starts the capture inbox and loads the site's tracked dev settings." \
+		"Remove it from COMPOSE_FILE, or set LOREM_ENVIRONMENT=dev if this host is dev."
+}
+
+# The account's half of the configuration, which no checkout changes: a deploy
+# refuses on these whichever tree is on disk.
+check_secrets_readable() {
 	"${PRIV[@]}" test -r "$PG_SECRETS_FILE" || die $E_CONFIG \
 		"Cannot read $PG_SECRETS_FILE." \
 		"The postgres service loads it via env_file, so the database would come" \
@@ -640,6 +1495,35 @@ check_config() {
 		"Cannot read $SECRETS_FILE." \
 		"compose loads it via env_file, so the container would start without" \
 		"any of its configuration. Check the path and the file's ownership."
+}
+
+# The app throws on a bad SITE_GATE and refuses to boot, so checking the same
+# combinations here turns a restart-loop into a message, while the running
+# container is still untouched. Values are never printed — only their presence
+# and their allowed spellings.
+check_config() {
+	step "Checking $SECRETS_FILE"
+	check_secrets_readable
+
+	layer_dev_settings
+	refuse_named_overlay
+	# A dev deploy can fetch the tracked settings the overlay needs to resolve at
+	# all. Before the fast-forward that is no verdict; the check after it, which
+	# runs before the migration, is.
+	if ! resolve_effective_env; then
+		if ! [[ $DEPLOY_ENVIRONMENT == dev ]] || ((CHECKED_OUT || DRY_RUN)) ||
+			((${#COMPOSE[@]} > ${#COMPOSE_BASE[@]})); then
+			die $E_CONFIG \
+				"docker-compose.yml does not validate with this deployment's settings." \
+				"Run '${DOCKER[*]} compose config --quiet' to see why; without --quiet it" \
+				"prints every secret."
+		fi
+		say "  dev settings: not in this checkout yet, checked after the fast-forward"
+		return 0
+	fi
+	refuse_dev_mail
+	require_dev_layer
+	[[ $DOCKER_MODE != rootless ]] || check_project
 
 	local pg_missing=()
 	local key
@@ -661,7 +1545,7 @@ check_config() {
 
 	local missing=()
 	for key in ORIGIN PUBLIC_BASE_DOMAIN; do
-		[[ -n $(env_value "$key" || true) ]] || missing+=("$key")
+		[[ -n $(app_value "$key" || true) ]] || missing+=("$key")
 	done
 	((${#missing[@]} == 0)) || die $E_CONFIG \
 		"Required key(s) absent or empty: ${missing[*]}" \
@@ -669,13 +1553,13 @@ check_config() {
 		"while pages keep loading, which is a confusing way to find out."
 
 	local gate
-	gate=$(env_value SITE_GATE || true)
+	gate=$(app_value SITE_GATE || true)
 	gate=${gate,,}
 	case "${gate:-off}" in
 		off) GATE_ON=0 ;;
 		password)
 			GATE_ON=1
-			[[ -n $(env_value SITE_GATE_PASSWORD || true) ]] || die $E_CONFIG \
+			[[ -n $(app_value SITE_GATE_PASSWORD || true) ]] || die $E_CONFIG \
 				"SITE_GATE=password but SITE_GATE_PASSWORD is empty or absent." \
 				"The app refuses to start on this, so the container would restart-loop."
 			;;
@@ -690,7 +1574,7 @@ check_config() {
 	# boot, so checking it here costs one grep and turns a restart loop into a
 	# message.
 	local mail
-	mail=$(env_value MAIL_TRANSPORT || true)
+	mail=$(app_value MAIL_TRANSPORT || true)
 	mail=${mail,,}
 	case "${mail:-smtp}" in
 		smtp | mailgun) ;;
@@ -843,6 +1727,68 @@ settle_transition() {
 	PREDECESSOR=$(git rev-parse HEAD)
 }
 
+# A target whose configuration is refused never runs, so it must not stay on
+# disk either: the next run's pre-move check reads the checked-out tree, and
+# --rollback and a repaired deploy both start there. The tree, core and the
+# three records the move rewrites are captured before settle_transition touches
+# any of them, and put back when the check after the move refuses. Any other
+# stop in that window (an interrupt, a core that will not sync) keeps the move
+# and its transition record, which retry and --rollback already finish. The
+# check after the move refuses with exit 2 as well as 4: the project its
+# compose resolves can disagree with the daemon's containers, and that target
+# must not stay on disk either.
+# Each record is held as presence plus contents, so one absent before stays
+# absent.
+snapshot_tree() {
+	SNAP_HEAD=$(git rev-parse HEAD)
+	SNAP_BRANCH=$(git symbolic-ref -q --short HEAD || true)
+	SNAP_CORE=$(core_git rev-parse HEAD)
+	SNAP_RECORDS=()
+	local file
+	for file in "$PRIOR_FILE" "$TRANSITION_FILE" "$ACCEPTED_FILE"; do
+		if [[ -f $file ]]; then
+			SNAP_RECORDS+=("$file" 1 "$(<"$file")")
+		else
+			SNAP_RECORDS+=("$file" 0 '')
+		fi
+	done
+}
+
+restore_snapshot() {
+	local rc=$?
+	trap - EXIT
+	((rc == E_CONFIG || (CHECKED_OUT && rc == E_PRECONDITION))) || return 0
+	step "Restoring ${SNAP_HEAD:0:7}"
+	local restored=1
+	if [[ -n $SNAP_BRANCH ]]; then
+		# --keep, not --hard: anything that is not this run's own move survives,
+		# and a conflict stops the restore instead of discarding it.
+		git checkout --quiet "$SNAP_BRANCH" && git reset --quiet --keep "$SNAP_HEAD" || restored=0
+	else
+		git checkout --quiet --detach "$SNAP_HEAD" || restored=0
+	fi
+	# Standalone: core is this repository, so the line above already moved it.
+	if [[ $LAYOUT == pinned ]]; then
+		core_git checkout --quiet --detach "$SNAP_CORE" || restored=0
+	fi
+	local i
+	for ((i = 0; i < ${#SNAP_RECORDS[@]}; i += 3)); do
+		if [[ ${SNAP_RECORDS[i + 1]} == 1 ]]; then
+			printf '%s\n' "${SNAP_RECORDS[i + 2]}" >"${SNAP_RECORDS[i]}.tmp" &&
+				mv -f "${SNAP_RECORDS[i]}.tmp" "${SNAP_RECORDS[i]}" || restored=0
+		else
+			rm -f "${SNAP_RECORDS[i]}" || restored=0
+		fi
+	done
+	if ((restored)) && [[ $(git rev-parse HEAD) == "$SNAP_HEAD" && $(core_git rev-parse HEAD) == "$SNAP_CORE" ]]; then
+		say "  work tree back at ${SNAP_HEAD:0:7}; nothing was migrated or restarted"
+	else
+		warn "Could not put the work tree back at ${SNAP_HEAD:0:7}. Nothing was migrated or" \
+			"restarted. Run '$SELF_SHOWN --rollback', or deploy a corrected commit."
+	fi
+	exit "$rc"
+}
+
 # The parent moving does not move core: git leaves a submodule where it was
 # until told otherwise. Then the result is checked rather than trusted, because
 # an `update = none` in the config, or a checkout somebody moved by hand, makes
@@ -891,6 +1837,7 @@ run_migrations() {
 		"and run this again; nothing needs undoing." \
 		"If the runner named LOREM_WRITERS_STOPPED above, nothing is broken:" \
 		"that migration needs the app stopped. See docs/deployment.md, Migrations."
+	MIGRATED=1
 }
 
 start_stack() {
@@ -991,16 +1938,56 @@ verify_gate() {
 	curl -fsS -o /dev/null --max-time 5 "$HEALTH_URL" || die $E_VERIFY \
 		"/healthz stopped answering after the gate check."
 	say "  /healthz answers"
+	VERIFIED=1
+}
+
+# Dev holds seeded personas, never real data, and every deploy puts them back.
+# After verification rather than before: the migrations ran against what the
+# previous build left, which is the path production's data takes, and a build
+# that fails to migrate or verify leaves dev's data where it was for whoever is
+# debugging it.
+reset_dev_data() {
+	[[ $DEPLOY_ENVIRONMENT == dev ]] || return 0
+	((MIGRATED && VERIFIED)) || die $E_RESET \
+		"The dev data reset needs this deploy's migration and verification to have run" \
+		"and passed (migrated=$MIGRATED, verified=$VERIFIED). Dev's data was left alone."
+	step "Resetting dev data"
+	compose --profile migrate run --rm -e LOREM_ENVIRONMENT=dev migrate \
+		pnpm exec tsx scripts/seed.ts --reset || die $E_RESET \
+		"The dev data reset failed. The new build is deployed and serving." \
+		"Dev's data is whatever the reset left. Retry with 'deploy/run.sh seed --reset'."
+	say "  data reset to the seed"
 }
 
 # ------------------------------------------------------------------ main ----
+
+if ((CHECK_ISOLATION)); then
+	audit_isolation
+	exit 0
+fi
 
 preflight
 ((ROLLBACK)) || fetch_origin
 resolve_target
 check_core_pin
 show_plan
-check_config
+# Checked before anything moves only where that tree is the one that will run.
+# A different target is checked after the fast-forward, so a tree left refused
+# on disk cannot stop --rollback or a corrected commit from replacing it.
+check_secrets_readable
+if [[ $(git rev-parse HEAD) == "$TARGET" ]]; then
+	check_config
+else
+	set +e
+	(
+		set -e
+		check_config
+	)
+	pre_move=$?
+	set -e
+	((pre_move == 0)) || warn "The checked-out tree's configuration is refused (above). It is not the" \
+		"target: $(git rev-parse --short "$TARGET") is checked after the fast-forward, before anything migrates."
+fi
 
 if ((DRY_RUN)); then
 	step "Dry run"
@@ -1014,12 +2001,22 @@ if ! confirm "Deploy $(git rev-parse --short "$TARGET")?"; then
 	exit 0
 fi
 
+snapshot_tree
+trap restore_snapshot EXIT
 settle_transition
 checkout_target
+CHECKED_OUT=1
+# A configuration verdict holds only for the tree it read. Tracked files the
+# resolution passes through (a COMPOSE_FILE override, dev's settings, core's
+# compose) move with the checkout, so the tree that migrates and starts is
+# checked here on every deployment.
+check_config
+trap - EXIT
 run_migrations
 start_stack
 wait_healthy
 verify_gate
+reset_dev_data
 
 step "Deployed"
 say "  $(git rev-parse --short HEAD)${CORE_TAG:+, core $CORE_TAG}"

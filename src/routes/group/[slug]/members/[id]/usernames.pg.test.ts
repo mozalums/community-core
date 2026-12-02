@@ -32,7 +32,13 @@ mock.module('$lib/server/postgres', {
 		}
 	}
 });
-const GROUP = { id: '', slug: 'f11-usernames-routes', name: 'F11', landingMd: null, status: 'active' };
+const GROUP = {
+	id: '',
+	slug: 'f11-usernames-routes',
+	name: 'F11',
+	landingMd: null,
+	status: 'active'
+};
 const ADMIN = {
 	id: 'u-admin',
 	email: 'admin@example.org',
@@ -50,8 +56,25 @@ mock.module('$lib/server/groups', {
 mock.module('$lib/server/log', {
 	namedExports: { log: { debug() {}, info() {}, warn() {}, error() {} } }
 });
+mock.module('$lib/server/admin', { namedExports: { isAdmin: () => false } });
+// Redis's INCR, in memory, emptied before each test. `limiter.stall` makes it
+// a Redis that accepted the connection and never answers.
+const counts = new Map<string, number>();
+const limiter = { stall: false };
+mock.module('$lib/server/rate-limit', {
+	namedExports: {
+		hashId: (s: string) => s,
+		rateLimitKey: (bucket: string, id: string) => `${bucket}:${id}`,
+		rateLimited: async (key: string, max: number) => {
+			if (limiter.stall) return new Promise<boolean>(() => {});
+			counts.set(key, (counts.get(key) ?? 0) + 1);
+			return counts.get(key)! > max;
+		}
+	}
+});
 mock.module('$lib/server/avatars', {
 	namedExports: {
+		avatarIdForOrCreate: async () => 'pub-1',
 		emailMd5: (s: string) => s,
 		ensureAvatarRows: async () => new Map(),
 		avatarIdFor: async () => null,
@@ -73,8 +96,11 @@ mock.module('$lib/server/session-store', {
 	}
 });
 
-const { migrate } = await import('../../../../../lib/server/migrations');
-const { USERNAME_CONTROL } = await import('../../../../../lib/server/usernames');
+const { migrate, releaseRetiredPastCap } = await import('../../../../../lib/server/migrations');
+const { USERNAME_CHANGE_MAX, USERNAME_CONTROL, USERNAME_LIMIT_WAIT_MS } =
+	await import('../../../../../lib/server/usernames');
+const { GROUP_LOCK_SQL, MAX_RETIRED_USERNAMES } =
+	await import('../../../../../lib/server/member-write-core');
 const profile = await import('./+page.server');
 const edit = await import('./edit/+page.server');
 const star = await import('./star/+server');
@@ -106,6 +132,8 @@ before(async () => {
 	GROUP.id = rows[0].id;
 });
 beforeEach(async () => {
+	counts.clear();
+	limiter.stall = false;
 	if (!pool) return;
 	await pool.query('DELETE FROM member WHERE group_id = $1', [GROUP.id]);
 	const add = async (u: typeof ADA, name: string) =>
@@ -450,5 +478,163 @@ test(
 			(await settle(() => edit.load(event(`${PREFIX}/members/${adaId}/edit`, adaId, BOB)))).status,
 			403
 		);
+	}
+);
+
+test(
+	'B44 R2: a rename past the cap releases the oldest retired name, for anyone to claim',
+	opts,
+	async () => {
+		const names = Array.from({ length: MAX_RETIRED_USERNAMES + 2 }, (_, i) => `ada-${i + 1}`);
+		let seg = adaId;
+		for (const name of names) {
+			assert.equal((await save(seg, ADA, name)).status, 303, name);
+			seg = name;
+		}
+		// Every name but the current one was retired, and only the newest
+		// MAX_RETIRED_USERNAMES of them are still held.
+		assert.deepEqual(await retired(), names.slice(1, -1).sort());
+		assert.equal((await view('ada-1')).status, 404, 'the released name still redirects');
+		assert.equal((await save(bobId, BOB, 'ada-1')).location, `${PREFIX}/members/ada-1`);
+		const { rows } = await pool!.query(
+			`SELECT meta FROM audit_event
+			  WHERE group_id = $1 AND target_id = $2 AND action = 'member.updated'
+			    AND meta ? 'releasedUsernames'`,
+			[GROUP.id, adaId]
+		);
+		assert.deepEqual(
+			rows.map((r) => r.meta),
+			[{ releasedUsernames: ['ada-1'] }]
+		);
+	}
+);
+
+test(
+	'B44 R3: a burst of username changes past the limit is refused and saves nothing',
+	opts,
+	async () => {
+		let seg = adaId;
+		for (let i = 1; i <= USERNAME_CHANGE_MAX; i++) {
+			assert.equal((await save(seg, ADA, `burst-${i}`)).status, 303, `change ${i}`);
+			seg = `burst-${i}`;
+		}
+		const refused = await save(seg, ADA, 'one-too-many');
+		assert.equal(refused.status, 429);
+		assert.match(String(refused.data!.error), /too often/);
+		assert.equal((await view(seg)).status, 200, 'the refused rename changed the name');
+		assert.equal((await view('one-too-many')).status, 404);
+		// A save that leaves the name as it is spends nothing and still goes through.
+		assert.equal((await save(seg, ADA, seg)).status, 303);
+		// The limit is the member's own: Bob's first change is untouched by Ada's.
+		assert.equal((await save(bobId, BOB, 'bob-1')).status, 303);
+	}
+);
+
+test(
+	'B44 R3: a limiter that never answers lets the rename through after the wait, holding no lock',
+	opts,
+	async () => {
+		limiter.stall = true;
+		const started = Date.now();
+		const rename = save(adaId, ADA, 'ada-stalled');
+		// Bob's save leaves his (empty) name alone, so it never asks the limiter,
+		// but it takes the group's member-write lock while Ada's waits on Redis.
+		assert.equal((await save(bobId, BOB, '')).status, 303);
+		assert.ok(Date.now() - started < USERNAME_LIMIT_WAIT_MS, 'Bob waited on Ada');
+		assert.equal((await rename).status, 303);
+		assert.ok(Date.now() - started >= USERNAME_LIMIT_WAIT_MS);
+		assert.equal((await view('ada-stalled')).status, 200);
+	}
+);
+
+test(
+	'B44 R3: a rename another save made after this one read the name is refused, not uncounted',
+	opts,
+	async () => {
+		assert.equal((await save(adaId, ADA, 'ada-first')).status, 303);
+		const spentBefore = [...counts.values()].reduce((a, b) => a + b, 0);
+		// Hold the group lock so Ada's save, posting the name she has, reads
+		// "unchanged" and then queues behind a rename it never counted.
+		const holder = await pool!.connect();
+		let posted: Promise<Outcome> | undefined;
+		try {
+			await holder.query('BEGIN');
+			await holder.query(GROUP_LOCK_SQL, [GROUP.id]);
+			posted = save('ada-first', ADA, 'ada-first');
+			for (let i = 0; ; i++) {
+				const { rows } = await pool!.query(
+					`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`
+				);
+				if (rows.length) break;
+				assert.ok(i < 200, "Ada's save never queued on the group lock");
+				await new Promise((r) => setTimeout(r, 10));
+			}
+			await holder.query(`UPDATE member SET username = 'ada-second' WHERE id = $1`, [adaId]);
+			await holder.query('COMMIT');
+		} finally {
+			holder.release();
+		}
+		const refused = await posted!;
+		assert.equal(refused.status, 409);
+		assert.match(String(refused.data!.error), /another save/);
+		assert.equal((await view('ada-second')).status, 200, 'the refused save changed the name');
+		assert.equal(
+			[...counts.values()].reduce((a, b) => a + b, 0),
+			spentBefore
+		);
+	}
+);
+
+test(
+	'B44 R2: the upgrade trims every member to the newest names, ties by name, and leaves the rest',
+	opts,
+	async () => {
+		await pool!.query(`UPDATE member SET username = 'ada-now' WHERE id = $1`, [adaId]);
+		const hold = (member: string, name: string, hour: number) =>
+			pool!.query(
+				`INSERT INTO member_username_retired (group_id, member_id, username, retired_at)
+				 VALUES ($1, $2, $3, '2026-01-01'::timestamptz + $4::int * interval '1 hour')`,
+				[GROUP.id, member, name, hour]
+			);
+		// Ada holds five; ada-b and ada-c share the hour at the cut, and the
+		// later name stays.
+		for (const [name, hour] of [
+			['ada-a', 1],
+			['ada-b', 2],
+			['ada-c', 2],
+			['ada-d', 3],
+			['ada-e', 4]
+		] as const)
+			await hold(adaId, name, hour);
+		for (const [name, hour] of [
+			['bob-a', 1],
+			['bob-b', 2]
+		] as const)
+			await hold(bobId, name, hour);
+		const client = await pool!.connect();
+		try {
+			await client.query('BEGIN');
+			assert.match(
+				await releaseRetiredPastCap(client),
+				/2 retired username\(s\) released from 1 member/
+			);
+			await client.query('COMMIT');
+		} finally {
+			client.release();
+		}
+		assert.equal(MAX_RETIRED_USERNAMES, 3);
+		assert.deepEqual(await retired(), ['ada-d', 'ada-e', 'ada-c', 'bob-a', 'bob-b'].sort());
+		assert.equal((await view('ada-now')).status, 200, 'the current name went with the trim');
+		const { rows } = await pool!.query(
+			`SELECT target_id, meta FROM audit_event
+			  WHERE target_id = ANY($1::text[]) AND meta ? 'releasedUsernames'`,
+			[[adaId, bobId]]
+		);
+		assert.deepEqual(rows, [
+			{
+				target_id: adaId,
+				meta: { releasedUsernames: ['ada-a', 'ada-b'], reason: 'retired-username-cap' }
+			}
+		]);
 	}
 );

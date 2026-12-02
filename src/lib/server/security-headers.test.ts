@@ -36,7 +36,7 @@ mock.module('$lib/server/avatars', {
 });
 
 mock.module('$lib/server/redis', {
-	namedExports: { redis: { incr: async () => 1, expire: async () => 1 } }
+	namedExports: { redis: { incrExpire: async () => 1, expire: async () => 1 } }
 });
 mock.module('$lib/server/route-guards', {
 	namedExports: {

@@ -22,6 +22,7 @@ const previewImport = mock.fn(async (..._a: unknown[]) => ({
 		changed: [],
 		removed: [],
 		unchanged: 1,
+		refused: [],
 		errors: []
 	}
 }));

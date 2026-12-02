@@ -14,7 +14,11 @@ import {
 	type PublicKeyCredentialRequestOptionsJSON,
 	type RegistrationResponseJSON
 } from '@simplewebauthn/server';
-import { decodeClientDataJSON, isoBase64URL } from '@simplewebauthn/server/helpers';
+import {
+	decodeClientDataJSON,
+	isoBase64URL,
+	parseAuthenticatorData
+} from '@simplewebauthn/server/helpers';
 import { env } from '$env/dynamic/private';
 import { site } from '$skin/skin.yaml';
 import { APP_APEX_DOMAIN, siteUrl } from '$lib/site';
@@ -93,7 +97,7 @@ export async function registrationOptions(
 			id: isoBase64URL.fromBuffer(new Uint8Array(r.id)),
 			transports: r.transports
 		})),
-		authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' }
+		authenticatorSelection: { residentKey: 'required', userVerification: 'required' }
 	});
 	await redis.set(
 		regKey(sessionId),
@@ -135,8 +139,7 @@ export async function registerPasskey(args: {
 			expectedChallenge: pending.challenge,
 			expectedOrigin: origins,
 			expectedRPID: rpID,
-			// 'preferred' asks for verification; the library's default demands it.
-			requireUserVerification: false
+			requireUserVerification: true
 		});
 		if (!verified.verified) return { ok: false, reason: 'invalid' };
 		info = verified.registrationInfo;
@@ -168,17 +171,34 @@ export async function registerPasskey(args: {
 }
 
 // Discoverable credentials only: the browser offers whichever passkeys it holds
-// for this site, so the server never says which addresses have one.
+// for this site, so the server never says which addresses have one. A passkey
+// sign-in authorizes an email change, so it must prove the person (PIN or
+// biometric), not just possession of an unlocked key.
 export async function authenticationOptions(): Promise<PublicKeyCredentialRequestOptionsJSON> {
 	const { rpID } = relyingParty();
-	const options = await generateAuthenticationOptions({ rpID, userVerification: 'preferred' });
+	const options = await generateAuthenticationOptions({ rpID, userVerification: 'required' });
 	await redis.set(authKey(options.challenge), 1, { ex: CHALLENGE_TTL });
 	return options;
 }
 
 export type SignInOutcome =
 	| { ok: true; memberId: string; email: string }
-	| { ok: false; reason: 'challenge' | 'unknown' | 'invalid' | 'sign_count' };
+	| {
+			ok: false;
+			reason: 'challenge' | 'unknown' | 'invalid' | 'sign_count' | 'user_verification';
+	  };
+
+// The library refuses a missing UV flag before it checks the signature, so
+// this says only that the authenticator did not verify the user, never that
+// the assertion was otherwise sound.
+function lacksUserVerification(response: AuthenticationResponseJSON): boolean {
+	try {
+		const data = isoBase64URL.toBuffer(response.response.authenticatorData);
+		return !parseAuthenticatorData(data).flags.uv;
+	} catch {
+		return false;
+	}
+}
 
 export async function verifyPasskeySignIn(
 	response: AuthenticationResponseJSON
@@ -235,13 +255,13 @@ export async function verifyPasskeySignIn(
 				counter: 0,
 				transports: row.transports
 			},
-			requireUserVerification: false
+			requireUserVerification: true
 		});
 		if (!verified.verified) return { ok: false, reason: 'invalid' };
 		info = verified.authenticationInfo;
 	} catch (e) {
 		log.warn('auth.passkey.sign-in-refused', { memberId: row.member_id, error: e as Error });
-		return { ok: false, reason: 'invalid' };
+		return { ok: false, reason: lacksUserVerification(response) ? 'user_verification' : 'invalid' };
 	}
 
 	// An authenticator that counts never repeats or goes back. One that does is

@@ -51,9 +51,15 @@ export function auditParams(e: AuditEntry): unknown[] {
 	);
 	const json = (v: Record<string, unknown> | null | undefined) => {
 		if (v == null) return null;
-		const out = redactRecord(v);
+		// One read of each field, so the value scrubbed, the value checked for a
+		// marker and the value stored are the same; a getter cannot answer each
+		// read differently. A restored marker is this module's constant.
+		const snapshot = Object.fromEntries(Object.entries(v));
+		const out = redactRecord(snapshot);
 		for (const k of marked) {
-			if (Object.hasOwn(v, k) && (v[k] === SET || v[k] === EMPTY)) out[k] = v[k];
+			if (!Object.hasOwn(snapshot, k)) continue;
+			if (snapshot[k] === SET) out[k] = SET;
+			else if (snapshot[k] === EMPTY) out[k] = EMPTY;
 		}
 		return JSON.stringify(out);
 	};
@@ -221,7 +227,16 @@ export function pruneParams(cfg: AuditConfig, now: Date, batch = PRUNE_BATCH): u
 	return [cutoff(cfg.retentionDays), cutoff(cfg.retentionDaysAuthz), batch];
 }
 
-export type PruneResult = { skipped: boolean; deleted: number; batches: number };
+// An import preview stores the whole parsed file, private columns included,
+// until it is applied. member-import.ts refuses to read a plan older than this
+// and the prune deletes it, so one nobody applies is gone within a prune
+// interval of expiring instead of waiting for the group's next preview.
+export const PLAN_TTL_MINUTES = 60;
+
+export const PRUNE_PLANS_SQL = `DELETE FROM member_import_plan
+	WHERE created_at < now() - make_interval(mins => $1)`;
+
+export type PruneResult = { skipped: boolean; deleted: number; batches: number; plans: number };
 
 // Shared by the in-process timer and the `prune` compose profile. Not audited:
 // a prune that wrote a row would keep the table from ever emptying, and the
@@ -234,9 +249,6 @@ export async function pruneAudit(
 	cfg: AuditConfig,
 	opts: { now?: Date; batch?: number; maxBatches?: number } = {}
 ): Promise<PruneResult> {
-	if (cfg.retentionDays === 0 && cfg.retentionDaysAuthz === 0) {
-		return { skipped: false, deleted: 0, batches: 0 };
-	}
 	const batch = opts.batch ?? PRUNE_BATCH;
 	const maxBatches = opts.maxBatches ?? 10_000;
 	const client = await pool.connect();
@@ -244,18 +256,20 @@ export async function pruneAudit(
 		const lock = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [
 			PRUNE_LOCK_KEY
 		]);
-		if (!lock.rows[0]?.ok) return { skipped: true, deleted: 0, batches: 0 };
+		if (!lock.rows[0]?.ok) return { skipped: true, deleted: 0, batches: 0, plans: 0 };
 		try {
+			const plans = (await client.query(PRUNE_PLANS_SQL, [PLAN_TTL_MINUTES])).rowCount ?? 0;
+			const keepForever = cfg.retentionDays === 0 && cfg.retentionDaysAuthz === 0;
 			const params = pruneParams(cfg, opts.now ?? new Date(), batch);
 			let deleted = 0;
 			let batches = 0;
-			while (batches < maxBatches) {
+			while (!keepForever && batches < maxBatches) {
 				const res = await client.query(PRUNE_SQL, params);
 				batches += 1;
 				deleted += res.rowCount ?? 0;
 				if ((res.rowCount ?? 0) < batch) break;
 			}
-			return { skipped: false, deleted, batches };
+			return { skipped: false, deleted, batches, plans };
 		} finally {
 			await client.query('SELECT pg_advisory_unlock($1)', [PRUNE_LOCK_KEY]);
 		}
@@ -329,7 +343,8 @@ export function startPruner(
 		try {
 			const r = await pruneAudit(pool, cfg);
 			if (r.skipped) log.debug('audit.prune.skipped', { reason: 'another replica holds the lock' });
-			else log.info('audit.prune.done', { deleted: r.deleted, batches: r.batches });
+			else
+				log.info('audit.prune.done', { deleted: r.deleted, batches: r.batches, plans: r.plans });
 		} catch (e) {
 			log.error('audit.prune.failed', { error: e as Error });
 		}

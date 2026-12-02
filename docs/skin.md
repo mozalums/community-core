@@ -62,49 +62,58 @@ The following table lists every key in the order the schema declares it. No key 
 
 <!-- skin-keys:begin -->
 
-| Key                          | Type                                                                                                                                                                    | Required | Default | Example                                                |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- | ------------------------------------------------------ |
-| `schema`                     | integer (1)                                                                                                                                                             | yes      | none    | `schema: 1`                                            |
-| `id`                         | string                                                                                                                                                                  | yes      | none    | `id: default`                                          |
-| `site`                       | mapping                                                                                                                                                                 | yes      | none    | See the following rows.                                |
-| `site.domain`                | string                                                                                                                                                                  | yes      | none    | `domain: example.org`                                  |
-| `site.legal_name`            | string                                                                                                                                                                  | yes      | none    | `legal_name: Example Community`                        |
-| `site.name`                  | string                                                                                                                                                                  | yes      | none    | `name: Example Community`                              |
-| `site.default_group`         | string                                                                                                                                                                  | yes      | none    | `default_group: example`                               |
-| `mail`                       | mapping                                                                                                                                                                 | yes      | none    | See the following rows.                                |
-| `mail.from_name`             | string                                                                                                                                                                  | yes      | none    | `from_name: Example Community`                         |
-| `mail.sign_in_subject`       | string                                                                                                                                                                  | yes      | none    | `sign_in_subject: Your Example Community sign-in link` |
-| `mail.signature`             | string                                                                                                                                                                  | yes      | none    | `signature: Example Community`                         |
-| `mail.credit`                | mapping                                                                                                                                                                 | no       | none    | See the following rows.                                |
-| `mail.credit.name`           | string                                                                                                                                                                  | yes      | none    | `name: Sign Co`                                        |
-| `mail.credit.url`            | string                                                                                                                                                                  | yes      | none    | `url: https://sign.example.net/`                       |
-| `brand`                      | mapping                                                                                                                                                                 | yes      | none    | See the following rows.                                |
-| `brand.wordmark`             | string                                                                                                                                                                  | yes      | none    | `wordmark: imgs/wordmark.svg`                          |
-| `brand.mark`                 | string                                                                                                                                                                  | yes      | none    | `mark: imgs/mark.svg`                                  |
-| `brand.email_logo`           | string                                                                                                                                                                  | yes      | none    | `email_logo: email/shared/logo.png`                    |
-| `analytics`                  | mapping                                                                                                                                                                 | no       | none    | See the following rows.                                |
-| `analytics.provider`         | one of `fathom`                                                                                                                                                         | yes      | none    | `provider: fathom`                                     |
-| `analytics.site`             | string                                                                                                                                                                  | yes      | none    | `site: ABCDEFGH`                                       |
-| `auth`                       | mapping                                                                                                                                                                 | no       | none    | See the following rows.                                |
-| `auth.passkeys`              | boolean                                                                                                                                                                 | no       | `true`  | `passkeys: false`                                      |
-| `fields`                     | list of mappings                                                                                                                                                        | yes      | none    | See the following rows.                                |
-| `fields[].key`               | string                                                                                                                                                                  | yes      | none    | `key: name`                                            |
-| `fields[].label`             | string                                                                                                                                                                  | yes      | none    | `label: Name`                                          |
-| `fields[].type`              | one of `text`, `longtext`, `list`, `year`, `url`, `email`, `checkbox`, `links`                                                                                          | yes      | none    | `type: text`                                           |
-| `fields[].visibility`        | one of `members`, `private`                                                                                                                                             | yes      | none    | `visibility: private`                                  |
-| `fields[].role`              | one of `name`, `givenName`, `familyName`, `email`, `handle`, `bio`, `tenureStart`, `tenureEnd`, `affiliation`, `affiliationOther`, `publicProfile`, `avatar`, `retired` | no       | none    | `role: name`                                           |
-| `fields[].column`            | one of `email`, `name`, `city`                                                                                                                                          | no       | none    | `column: name`                                         |
-| `fields[].placeholder`       | string                                                                                                                                                                  | no       | none    | `placeholder: e.g. Lisbon`                             |
-| `fields[].options`           | one of `countries`, `cities`, `years`, `sizes`, `dialingCodes`                                                                                                          | no       | none    | `options: countries`                                   |
-| `fields[].required`          | boolean                                                                                                                                                                 | no       | none    | `required: true`                                       |
-| `fields[].filter`            | one of `exact`                                                                                                                                                          | no       | none    | `filter: exact`                                        |
-| `fields[].sites`             | list of strings                                                                                                                                                         | no       | none    | `sites: [linkedin, github]`                            |
-| `fields[].custom`            | list of mappings                                                                                                                                                        | no       | none    | see [Links](#links)                                    |
-| `fields[].custom[].id`       | string                                                                                                                                                                  | yes      | none    | `id: codeberg`                                         |
-| `fields[].custom[].label`    | string                                                                                                                                                                  | yes      | none    | `label: Codeberg`                                      |
-| `fields[].custom[].icon`     | string                                                                                                                                                                  | yes      | none    | `icon: icons/codeberg.svg`                             |
-| `fields[].custom[].url`      | string                                                                                                                                                                  | yes      | none    | `url: https://codeberg.org/{handle}`                   |
-| `fields[].custom[].wikidata` | string                                                                                                                                                                  | no       | none    | `wikidata: P12045`                                     |
+| Key                          | Type                                                                                                                                                                    | Required | Default  | Example                                                |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------- | ------------------------------------------------------ |
+| `schema`                     | integer (1)                                                                                                                                                             | yes      | none     | `schema: 1`                                            |
+| `id`                         | string                                                                                                                                                                  | yes      | none     | `id: default`                                          |
+| `site`                       | mapping                                                                                                                                                                 | yes      | none     | See the following rows.                                |
+| `site.domain`                | string                                                                                                                                                                  | yes      | none     | `domain: example.org`                                  |
+| `site.legal_name`            | string                                                                                                                                                                  | yes      | none     | `legal_name: Example Community`                        |
+| `site.name`                  | string                                                                                                                                                                  | yes      | none     | `name: Example Community`                              |
+| `site.default_group`         | string                                                                                                                                                                  | yes      | none     | `default_group: example`                               |
+| `mail`                       | mapping                                                                                                                                                                 | yes      | none     | See the following rows.                                |
+| `mail.from_name`             | string                                                                                                                                                                  | yes      | none     | `from_name: Example Community`                         |
+| `mail.sign_in_subject`       | string                                                                                                                                                                  | yes      | none     | `sign_in_subject: Your Example Community sign-in link` |
+| `mail.signature`             | string                                                                                                                                                                  | yes      | none     | `signature: Example Community`                         |
+| `mail.credit`                | mapping                                                                                                                                                                 | no       | none     | See the following rows.                                |
+| `mail.credit.name`           | string                                                                                                                                                                  | yes      | none     | `name: Sign Co`                                        |
+| `mail.credit.url`            | string                                                                                                                                                                  | yes      | none     | `url: https://sign.example.net/`                       |
+| `brand`                      | mapping                                                                                                                                                                 | yes      | none     | See the following rows.                                |
+| `brand.wordmark`             | string                                                                                                                                                                  | yes      | none     | `wordmark: imgs/wordmark.svg`                          |
+| `brand.mark`                 | string                                                                                                                                                                  | yes      | none     | `mark: imgs/mark.svg`                                  |
+| `brand.email_logo`           | string                                                                                                                                                                  | yes      | none     | `email_logo: email/shared/logo.png`                    |
+| `analytics`                  | mapping                                                                                                                                                                 | no       | none     | See the following rows.                                |
+| `analytics.provider`         | one of `fathom`                                                                                                                                                         | yes      | none     | `provider: fathom`                                     |
+| `analytics.site`             | string                                                                                                                                                                  | yes      | none     | `site: ABCDEFGH`                                       |
+| `auth`                       | mapping                                                                                                                                                                 | no       | none     | See the following rows.                                |
+| `auth.passkeys`              | boolean                                                                                                                                                                 | no       | `true`   | `passkeys: false`                                      |
+| `usernames`                  | mapping                                                                                                                                                                 | no       | none     | See the following rows.                                |
+| `usernames.reserved`         | list of strings                                                                                                                                                         | no       | none     | `reserved: [board, crew]`                              |
+| `fields`                     | list of mappings                                                                                                                                                        | yes      | none     | See the following rows.                                |
+| `fields[].key`               | string                                                                                                                                                                  | yes      | none     | `key: name`                                            |
+| `fields[].label`             | string                                                                                                                                                                  | yes      | none     | `label: Name`                                          |
+| `fields[].type`              | one of `text`, `longtext`, `list`, `year`, `url`, `email`, `checkbox`, `links`                                                                                          | yes      | none     | `type: text`                                           |
+| `fields[].visibility`        | one of `members`, `private`                                                                                                                                             | yes      | none     | `visibility: private`                                  |
+| `fields[].role`              | one of `name`, `givenName`, `familyName`, `email`, `handle`, `bio`, `tenureStart`, `tenureEnd`, `affiliation`, `affiliationOther`, `publicProfile`, `avatar`, `retired` | no       | none     | `role: name`                                           |
+| `fields[].column`            | one of `email`, `name`, `city`                                                                                                                                          | no       | none     | `column: name`                                         |
+| `fields[].placeholder`       | string                                                                                                                                                                  | no       | none     | `placeholder: e.g. Lisbon`                             |
+| `fields[].options`           | one of `countries`, `cities`, `years`, `sizes`, `dialingCodes`                                                                                                          | no       | none     | `options: countries`                                   |
+| `fields[].required`          | boolean                                                                                                                                                                 | no       | none     | `required: true`                                       |
+| `fields[].filter`            | one of `exact`                                                                                                                                                          | no       | none     | `filter: exact`                                        |
+| `fields[].sites`             | list of strings                                                                                                                                                         | no       | none     | `sites: [linkedin, github]`                            |
+| `fields[].custom`            | list of mappings                                                                                                                                                        | no       | none     | see [Links](#links)                                    |
+| `fields[].custom[].id`       | string                                                                                                                                                                  | yes      | none     | `id: codeberg`                                         |
+| `fields[].custom[].label`    | string                                                                                                                                                                  | yes      | none     | `label: Codeberg`                                      |
+| `fields[].custom[].icon`     | string                                                                                                                                                                  | yes      | none     | `icon: icons/codeberg.svg`                             |
+| `fields[].custom[].url`      | string                                                                                                                                                                  | yes      | none     | `url: https://codeberg.org/{handle}`                   |
+| `fields[].custom[].wikidata` | string                                                                                                                                                                  | no       | none     | `wikidata: P12045`                                     |
+| `personas`                   | list of mappings                                                                                                                                                        | no       | none     | see [Dev personas](#dev-personas)                      |
+| `personas[].email`           | string                                                                                                                                                                  | yes      | none     | `email: ada-example@example.test`                      |
+| `personas[].given`           | string                                                                                                                                                                  | yes      | none     | `given: Ada`                                           |
+| `personas[].family`          | string                                                                                                                                                                  | yes      | none     | `family: Example`                                      |
+| `personas[].known_for`       | string                                                                                                                                                                  | yes      | none     | `known_for: an invented project`                       |
+| `personas[].decade`          | string                                                                                                                                                                  | yes      | none     | `decade: 2010s`                                        |
+| `personas[].role`            | one of `member`, `full-profile`, `minimal-profile`, `private-profile`, `pending-request`, `non-member`                                                                  | no       | `member` | `role: private-profile`                                |
 
 <!-- skin-keys:end -->
 
@@ -114,7 +123,7 @@ A test compares this table with the schema in `src/lib/skin/schema.ts`, so a key
 
 `id` is a lowercase slug (`a-z`, `0-9`, and `-`). It is the name a running build reports for its skin.
 
-`site.domain` is the bare domain the community is served on, with no scheme and no `www`. It is the fallback for the `PUBLIC_BASE_DOMAIN` environment variable, which scopes the session cookie. If neither names a domain you serve, the browser drops the cookie and sign-in doesn't persist.
+`site.domain` is the bare domain the community is served on, with no scheme and no `www`. It is the fallback for the `PUBLIC_BASE_DOMAIN` environment variable, which names the mail sender and the passkey relying party. If neither names a domain you serve, mail goes out from the wrong domain and passkeys do not register.
 
 `site.legal_name` is who operates the site, for legal copy. No page renders it yet.
 
@@ -191,6 +200,17 @@ auth:
 ```
 
 Like every other key, it is read at build time, so changing it takes a rebuild.
+
+## Usernames
+
+`usernames.reserved` lists words no member may take as a username in this community, on top of core's own reserved list (route names and staff words such as `support`, `moderator` and `official`; see [Usernames](features.md#usernames)). Each entry is spelled as a username would be: lowercase a-z and digits, with single hyphens between them. An entry spelled any other way fails the build, because no member could type it and it would reserve nothing.
+
+```yaml
+usernames:
+  reserved: [board, crew, alumni-office]
+```
+
+A member already holding a name the list adds keeps it, but a profile save that posts it back is refused until they choose another or clear it. Like every other key, it is read at build time, so changing it takes a rebuild.
 
 ## Copy
 
@@ -457,6 +477,33 @@ The membership request form has fixed controls, and shows each `links` field as 
 A `links` field posts `<key>:site` and `<key>:handle` once per row, in order, and `<key>:links` always, so a form that removed every row still names the field. A row with no value is dropped. Without JavaScript the form shows a native select per row and one blank row to add a link; emptying a row's value removes it.
 
 The profile edit form posts each editable text field under its own key (the `bio` field is set apart at the top of the form, still under its key), and the `aff_`, `otherAffiliations`, and `publicProfile` controls as above. Because a text field posts under its key, the loader refuses a skin where a field is keyed `otherAffiliations` or `publicProfile` while a different field holds the matching role: the form would post two values under one name.
+
+## Dev personas
+
+`personas` replaces the cast a dev deployment seeds with `pnpm seed --personas` and resets to on every dev deploy ([Dev data](deployment.md#dev-data)).
+Without it, a dev deployment seeds core's cast from `src/lib/server/personas.ts`.
+Either way it seeds core's two login accounts first, `admin@example.test` and `member@example.test`, so the sign-in steps a runbook gives hold on every skin.
+
+Each row is one directory entry:
+
+```yaml
+personas:
+  - email: ada-example@example.test
+    given: Ada
+    family: Example
+    known_for: an invented project
+    decade: 2010s
+    role: private-profile
+```
+
+- `email` is on `example.test`, which no real mailbox can hold, and its local part is a lowercase username (`a-z`, `0-9`, single hyphens between them), which also becomes the persona's handle.
+  On dev, anyone holding the inbox password can sign in as any address here.
+- `known_for` and `decade` make up the persona's bio, ending with a sentence saying every other value is invented.
+  A row may name a real person: then the bio is the only true thing the seed writes about them, every private or contact field holds a value labeled `Example`, and no row has a photo.
+- `role` is the situation the persona is there for: `full-profile` fills every field, `minimal-profile` only the required ones, `private-profile` fills every field and keeps the profile off public pages, `pending-request` leaves a membership request instead of a member, and `non-member` signs in and belongs nowhere.
+  Leave it out for an ordinary member.
+
+An address that appears twice, or that takes a login account's, stops the seed before it writes anything.
 
 ## Compatibility
 

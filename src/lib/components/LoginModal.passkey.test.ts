@@ -65,7 +65,12 @@ const origin = 'http://localhost';
 // A page holding the modal, a browser holding one passkey for its origin, and
 // the assertions the modal posts. `autofill: false` is a browser that cannot
 // offer passkeys in a field's autofill, where the button is the only way in.
-async function signInPage(autofill: boolean) {
+// `verifies: false` is a security key with no PIN or biometric; `refuse` is the
+// server's reason for turning the assertion down.
+async function signInPage(
+	autofill: boolean,
+	{ verifies = true, refuse }: { verifies?: boolean; refuse?: string } = {}
+) {
 	const page = await browser.newPage();
 	const challenge = b64url(randomBytes(32));
 	const credentialId = randomBytes(16);
@@ -85,11 +90,12 @@ async function signInPage(autofill: boolean) {
 						challenge,
 						rpId: 'localhost',
 						allowCredentials: [],
-						userVerification: 'preferred',
+						userVerification: 'required',
 						timeout: 60000
 					}
 				});
 			verified.push(body);
+			if (refuse) return route.fulfill({ status: 401, json: { error: refuse } });
 			return route.fulfill({ json: { redirect: '/group/g/members' } });
 		}
 		if (url.pathname === '/group/g/members')
@@ -107,8 +113,8 @@ async function signInPage(autofill: boolean) {
 			protocol: 'ctap2',
 			transport: 'internal',
 			hasResidentKey: true,
-			hasUserVerification: true,
-			isUserVerified: true,
+			hasUserVerification: verifies,
+			isUserVerified: verifies,
 			automaticPresenceSimulation: true
 		}
 	});
@@ -164,5 +170,29 @@ test('the sign-in modal signs in with a passkey from its button', async () => {
 	await s.page.getByRole('button', { name: 'Sign in with a passkey' }).click({ timeout: 5000 });
 	await s.page.waitForURL(`${origin}/group/g/members`, { timeout: 10000 });
 	assertSignedIn(s);
+	await s.page.close();
+});
+
+// Options demand user verification, so the browser will not use a key that
+// cannot do it and no assertion is posted; the member is told why.
+test('B39 R2/R3: a key that cannot verify the user is told so and pointed at the email link', async () => {
+	const s = await signInPage(false, { verifies: false });
+	await s.page.goto(`${origin}/`);
+	await s.page.getByRole('button', { name: 'Sign in with a passkey' }).click({ timeout: 5000 });
+	const message = s.page.getByText('must check your PIN, fingerprint or face');
+	await message.waitFor({ timeout: 10000 });
+	assert.match((await message.textContent()) ?? '', /email link/);
+	assert.equal(s.verified.length, 0, 'an unverified key produced an assertion');
+	await s.page.close();
+});
+
+test('B39 R2: a server refusal for missing user verification says so', async () => {
+	const s = await signInPage(false, { refuse: 'user_verification' });
+	await s.page.goto(`${origin}/`);
+	await s.page.getByRole('button', { name: 'Sign in with a passkey' }).click({ timeout: 5000 });
+	const message = s.page.getByText('must check your PIN, fingerprint or face');
+	await message.waitFor({ timeout: 10000 });
+	assert.doesNotMatch((await message.textContent()) ?? '', /No passkey was used/);
+	assert.equal(s.verified.length, 1);
 	await s.page.close();
 });

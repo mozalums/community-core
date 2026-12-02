@@ -28,7 +28,7 @@ import {
 	type Authority,
 	type Patch
 } from '$lib/server/member-write';
-import { USERNAME_CONTROL, checkUsername } from '$lib/server/usernames';
+import { USERNAME_CONTROL, checkUsername, spendUsernameChange } from '$lib/server/usernames';
 import { offeredSites, storedLinks, type LinkEntry, type SiteDef } from '$lib/links';
 import type { Member, MemberWithPrivate, Actor } from '$lib/server/members';
 import type { Group } from '$lib/server/groups';
@@ -290,9 +290,11 @@ export function choiceEcho(u: ProfileUpdate): AffiliationState {
 // Save a profile. Returns the number of fields actually changed. Throws
 // MemberWriteError (400 unknown or uneditable field or a refused username, 403
 // a private field without authority, 404 a member gone since the form
-// rendered, 409 a username another member holds). A username, when the form
-// posted one, commits or rolls back with the rest, so a save refused for a
-// taken name changes nothing.
+// rendered, 409 a username another member holds or one another save changed
+// since this one read it, 429 a username changed too often). A username, when
+// the form posted one, commits or rolls back with the rest, so a save refused
+// for a taken name changes nothing. A posted name that differs from the stored
+// one spends a rename before the save starts, whether or not the save commits.
 export async function saveMemberProfile(
 	group: Group,
 	member: Pick<Member, 'id'>,
@@ -307,17 +309,34 @@ export async function saveMemberProfile(
 		if (!v.ok) throw new MemberWriteError(400, `Username: ${v.message}`, USERNAME_CONTROL);
 		next = v.name;
 	}
+	const spent =
+		username === undefined ? 'unchanged' : await spendUsernameChange(group.id, member.id, next);
+	if (spent === 'limited') {
+		throw new MemberWriteError(
+			429,
+			'Username: changed too often; try again tomorrow',
+			USERNAME_CONTROL
+		);
+	}
 	return updateMember(group, member.id, profilePatch(u), actor, authority, {
 		also:
 			username === undefined
 				? undefined
-				: (client) =>
-						setUsernameIn(client, {
+				: async (client) => {
+						const changed = await setUsernameIn(client, {
 							group,
 							memberId: member.id,
 							next,
 							field: USERNAME_CONTROL,
 							actor
-						})
+						});
+						if (changed && spent === 'unchanged') {
+							throw new MemberWriteError(
+								409,
+								'Username: changed by another save meanwhile; try again',
+								USERNAME_CONTROL
+							);
+						}
+					}
 	});
 }

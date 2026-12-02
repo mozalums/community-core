@@ -27,8 +27,17 @@ mock.module('$lib/server/members', {
 		canEditMember: () => true
 	}
 });
+mock.module('$lib/server/postgres', {
+	namedExports: {
+		query: async () => ({ rows: [], rowCount: 0 }),
+		withTransaction: async (fn: (c: unknown) => Promise<unknown>) =>
+			fn({ query: async () => ({ rows: [], rowCount: 1 }) })
+	}
+});
+mock.module('$lib/server/admin', { namedExports: { isAdmin: () => false } });
 mock.module('$lib/server/avatars', {
 	namedExports: {
+		avatarIdForOrCreate: async () => PUBLIC_ID,
 		putAvatar: async (_email: string, bytes: Buffer, contentType: string) => {
 			stored.push({ bytes, contentType });
 			return PUBLIC_ID;
@@ -40,13 +49,23 @@ mock.module('$lib/server/avatars', {
 });
 mock.module('$lib/server/member-write', {
 	namedExports: {
-		updateMember: async (_g: unknown, _id: string, fields: Record<string, string>) => {
+		updateMember: async (
+			_g: unknown,
+			_id: string,
+			fields: Record<string, string>,
+			_actor: unknown,
+			_authority: unknown,
+			opts: { also?: (c: unknown) => Promise<unknown> }
+		) => {
 			written.push(fields);
+			await opts.also?.({ query: async () => ({ rows: [], rowCount: 1 }) });
 			return 1;
 		}
 	}
 });
-mock.module('$lib/server/audit-core', { namedExports: { actorOf: () => 'member:u' } });
+mock.module('$lib/server/audit-core', {
+	namedExports: { actorOf: () => 'member:u', auditIn: async () => {}, diffFields: () => ({}) }
+});
 mock.module('$lib/server/log', {
 	namedExports: { log: { debug() {}, info() {}, warn() {}, error() {} } }
 });

@@ -210,6 +210,15 @@ Exit codes: `1` usage, `2` precondition, `3` config, `4` dump, `5` upload, `6` a
 
 Two consequences to hold on to. A member deleted today is still in up to 30 daily dumps, so an erasure request is only complete 30 days later, and anyone answering one has to say so. And the window is deliberately shorter than the change history's, so a data change discovered after 30 days is repairable from the record of what changed, not by restoring the whole database.
 
+### Import previews
+
+A roster import preview stores the whole parsed file, private columns included, in `member_import_plan` until an admin applies it.
+It can be applied for 60 minutes (`PLAN_TTL_MINUTES` in `src/lib/server/audit-core.ts`).
+A preview nobody applies is deleted by the next audit prune after that, which runs every six hours plus up to one hour of jitter, so an abandoned preview is kept at most about eight hours.
+The prune logs the count as `plans` on `audit.prune.done`, and `deploy/run.sh prune-audit` deletes them now.
+It runs even when `AUDIT_RETENTION_DAYS` and `AUDIT_RETENTION_DAYS_AUTHZ` are both `0`, but not when either is invalid: then no prune timer starts, and an expired preview waits for the group's next preview.
+A nightly dump taken while a preview was stored carries it for the 30 days above.
+
 ### What the dump contains, and how big it gets
 
 Everything: `pg_dump -Fc` of the whole database, so `member_avatar.bytes` is in there as binary and not as a reference to something else. That column is the largest thing in the volume by a wide margin, and it is the reason to watch the size at all. Measured on a database seeded with 40 members, 30 cached Gravatars and 3 uploads at the app's 2 MB ceiling:
@@ -368,7 +377,7 @@ Memory ceilings are explicit on every container: 512 MB app, 512 MB Postgres, 25
 
 ## Reverse proxy
 
-nginx terminates TLS and proxies to `127.0.0.1:5880`. `deploy/nginx/example.conf` is the server-block template; its header carries the certbot and install commands. Exactly one host reaches the app, because the session cookie is scoped to one apex and `ORIGIN` names one host (see [configuration](configuration.md#hostname-public_base_domain--origin)). Every other name the site answers to, the bare apex included, 301s straight to that host rather than through an intermediate one.
+nginx terminates TLS and proxies to `127.0.0.1:5880`. `deploy/nginx/example.conf` is the server-block template; its header carries the certbot and install commands. Exactly one host reaches the app, because the session cookie is host-only and `ORIGIN` names one host (see [configuration](configuration.md#hostname-public_base_domain--origin)). Every other name the site answers to, the bare apex included, 301s straight to that host rather than through an intermediate one.
 
 Rate limiting and abuse logging key on the client address, and `adapter-node` reports the TCP peer (nginx's loopback address) unless it is told otherwise:
 

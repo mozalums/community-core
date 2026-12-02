@@ -6,6 +6,7 @@ import {
 	SESSION_COOKIE_OPTIONS,
 	SESSION_TTL
 } from '$lib/server/session-store';
+import { safeLocalPath } from '$lib/callback-path';
 import type { Actions, PageServerLoad } from './$types';
 
 // Both links from an address change land here. As on /auth/magic, the GET
@@ -37,7 +38,7 @@ export const actions: Actions = {
 		const sessionId = await mintEmailSession(outcome.email, 'email-change');
 		const expires = new Date(Date.now() + SESSION_TTL * 1000);
 		cookies.set(SESSION_COOKIE_NAME, sessionId, { ...SESSION_COOKIE_OPTIONS, expires });
-		throw redirect(303, outcome.callbackUrl);
+		throw redirect(303, safeLocalPath(outcome.callbackUrl));
 	},
 
 	revert: async ({ request, cookies }) => {

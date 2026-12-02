@@ -51,8 +51,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -86,8 +86,8 @@ jobs:
       CHROME_BINARY: /usr/bin/google-chrome
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -117,8 +117,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -142,11 +142,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: |
           set -e
-          for t in deploy/ci-deploy.test.sh deploy/deploy.test.sh deploy/e44-review-*.test.sh; do
+          for t in deploy/ci-deploy.test.sh deploy/deploy.test.sh deploy/e44-review-*.test.sh deploy/rootless/*.test.sh; do
             echo "::group::$t"
             bash "$t"
             echo "::endgroup::"
           done
+          python3 deploy/e56-review.test.py
+          python3 deploy/e56-review-round2.test.py
+          python3 deploy/e56-review-round3.test.py
+          python3 deploy/e56-review-round4.test.py
+          python3 deploy/e56-review-round5.test.py
+          python3 deploy/e56-review-round6.test.py
+          python3 deploy/e59-review.test.py
+          python3 deploy/e59-review-config-order.test.py
+          python3 deploy/e59-review-settings-selector.test.py
+          python3 deploy/e59-settings-selector-spellings.test.py
+          python3 deploy/e59-review-dev-declaration.test.py
+          python3 deploy/e59-dev-declaration-spellings.test.py
+          python3 deploy/e59-review-transport-declaration.test.py
+          python3 deploy/e59-review-generated-declaration.test.py
 
   backup:
     needs: changes
@@ -169,7 +183,7 @@ jobs:
       # The images docker-compose.yml pins, so the upgrade runs on the Postgres
       # a deployment does.
       postgres:
-        image: postgres:17.4-alpine
+        image: postgres:17.4-alpine@sha256:7062a2109c4b51f3c792c7ea01e83ed12ef9a980886e3b3d380a7d2e5f6ce3f5
         env:
           POSTGRES_USER: upgrade
           POSTGRES_PASSWORD: upgrade
@@ -178,7 +192,7 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U upgrade" --health-interval 2s --health-timeout 5s --health-retries 30
       redis:
-        image: redis:7.4-alpine
+        image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports: ['6379:6379']
     env:
       POSTGRES_HOST: 127.0.0.1
@@ -192,8 +206,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version-file: .nvmrc
           cache: pnpm

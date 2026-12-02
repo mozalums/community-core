@@ -1,0 +1,27 @@
+# Minor and patch bumps arrive as one pull request per ecosystem a week; a
+# major bump arrives on its own, because it is the one that needs reading.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # tsx 4.23 stops the tests' own module hooks from replacing the skin
+      # (passkeys-off.test.ts, skin.test.ts); lift this once a release passes.
+      - dependency-name: tsx
+        versions: ['>=4.23.0']
+      # Types must not run ahead of the Node major in .nvmrc, or code can call
+      # APIs the runtime lacks with the type-checker's blessing.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]

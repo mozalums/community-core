@@ -4,15 +4,12 @@
 //
 // The deployment's apex domain is configurable via PUBLIC_BASE_DOMAIN so the
 // app can run under another hostname without code edits. Everything
-// host-derived — session-cookie scope, the canonical www host/URL, brand name,
-// contact addresses — flows from it. Universal module: dynamic *public* env is
+// host-derived — the canonical www host/URL, brand name, contact addresses —
+// flows from it. Universal module: dynamic *public* env is
 // readable on both server and client.
 //
 // The fallback is the skin's `site.domain`, the domain that community is
-// served on. A fallback naming any other domain scopes the session cookie to
-// that domain, the browser drops the cookie it is handed, and the symptom is
-// "sign-in doesn't stick" rather than anything that reads as a configuration
-// error.
+// served on.
 
 import { env } from '$env/dynamic/public';
 import { site } from '$skin/skin.yaml';

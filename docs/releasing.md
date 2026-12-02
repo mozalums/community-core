@@ -45,4 +45,29 @@ git add core
 git commit --message 'core v0.2.0'
 ```
 
-Read [upgrading](upgrading.md) for every release between the old pin and the new one before merging it. The guardrail treats the pin as a protected path, so the pull request needs a maintainer's approval. The site's CI refuses a pin that is not on a tag, and the next deploy after the merge moves the host: [the pinned layout](deployment.md#pinned-layout) covers what `deploy/deploy.sh` does with it.
+Make that commit on a branch and open it as a pull request; a push to `main` deploys dev, so nothing goes there unreviewed. Read [upgrading](upgrading.md) for every release between the old pin and the new one before merging it. The guardrail treats the pin as a protected path, so the pull request needs a maintainer's approval. The site's CI refuses a pin that is not on a tag, or a `.gitmodules` that names any repository but the one in `deploy/core-url`. The merge deploys dev; production moves only when a maintainer promotes the commit, as the next section says. [The pinned layout](deployment.md#pinned-layout) covers what `deploy/deploy.sh` does with the pin on the host.
+
+## Promoting to production
+
+Production runs only a commit a maintainer promotes after dev has run it. Every merge to the site's `main` deploys dev; production waits.
+
+1. Let the merge's `CI` run finish and its `dev` job deploy. Find the commit dev runs:
+
+   ```bash
+   curl -fsS https://dev.example.org/healthz
+   # ok 4f1c2e9d0b7a6c5e3d2f1a0b9c8d7e6f5a4b3c2d
+   ```
+
+2. Check dev by hand: sign in, open the pages the change touched, and read [upgrading](upgrading.md) once more if the merge moved the core pin.
+3. Promote that commit. Dispatching the workflow needs Write on the site repository:
+
+   ```bash
+   gh workflow run ci.yml --repo <org>/<site> --ref main -f commit=4f1c2e9d0b7a6c5e3d2f1a0b9c8d7e6f5a4b3c2d
+   gh run watch --repo <org>/<site> "$(gh run list --repo <org>/<site> --workflow ci.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')"
+   ```
+
+   The run checks the commit out and runs `check` on it, then the `production` job refuses unless the input is a full SHA on `origin/main` and dev's `/healthz` still reports it. A merge that lands on dev while you check it changes what dev reports, and the promotion is refused: check the newer commit and promote that. The job then connects with the production key, whose forced command passes the SHA to `deploy.sh --yes --ref`, and the host refuses it again unless it is reachable from `origin/main`.
+
+4. Confirm production: `curl -fsS https://www.example.org/healthz` prints `ok` and the same SHA.
+
+The promotion moves production forward only; `deploy.sh` refuses a `--ref` behind the checkout. To go back, run `deploy/deploy.sh --rollback` on the production host as its account, as [`deploy/deploy.sh`](deployment.md#deploydeploysh) describes. [Skin repository](skin-repository.md#ci-workflow) covers the workflow, its secrets, and what GitHub's free plan does not enforce around it.

@@ -99,6 +99,26 @@
 				{/each}
 			</dl>
 
+			{#if v.refused.length}
+				<details open class="text-sm">
+					<summary class="cursor-pointer font-medium text-red-700 dark:text-red-400">
+						Not imported ({v.refused.length})
+					</summary>
+					<p class="mt-1 text-gray-600 dark:text-neutral-400">
+						These rows fail the check a profile edit applies, so Apply leaves them out. Every other
+						row still applies. Fix them in the file and upload it again to import them.
+					</p>
+					<ul class="mt-2 space-y-0.5 pl-5">
+						{#each v.refused as r (r.at + r.field)}
+							<li>
+								<span class="font-mono">{r.email}</span>
+								<span class="text-gray-500">· {r.at}</span> · {r.field}: {r.reason}
+							</li>
+						{/each}
+					</ul>
+				</details>
+			{/if}
+
 			{#if v.removed.length}
 				<details open class="text-sm">
 					<summary class="cursor-pointer font-medium text-red-700 dark:text-red-400">
@@ -179,7 +199,9 @@
 				</p>
 			{:else if nothingToDo}
 				<p class="text-sm text-gray-600 dark:text-neutral-400">
-					The file matches the directory. There is nothing to apply.
+					{v.refused.length
+						? 'No other row changes anything. There is nothing to apply.'
+						: 'The file matches the directory. There is nothing to apply.'}
 				</p>
 			{:else if preview.planId}
 				<form method="POST" action="?/apply" class="space-y-3 border-t pt-4 dark:border-white/10">

@@ -1,11 +1,11 @@
 // A links field in the roster CSV is one column of `site:handle` pairs. Export then import of the same file is a zero-row diff, and a bad
-// pair is reported in the preview by row with nothing applied. Runs on the
+// pair refuses its own row, and every other row still applies. Runs on the
 // default skin, whose `links` field is headed "Links".
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { memberCsv, type ExportMember } from './member-export';
-import { diffImport, parseImport, type RosterMember } from './import-core';
+import { diffImport, parseImport, type ImportDiff, type RosterMember } from './import-core';
 
 const FULL = { includePrivate: true, includeRemoved: true };
 
@@ -38,6 +38,8 @@ const preview = (text: string) => {
 	const parsed = parseImport(text, { mode: 'merge', storedKeys });
 	return { parsed, diff: parsed.errors.length ? null : diffImport(parsed, roster, 'merge') };
 };
+const refusedRows = (diff: ImportDiff | null) =>
+	diff!.refused.map((r) => `row ${r.row.row}: ${r.key}: ${r.reason}`);
 
 test('the export writes one Links column of site:handle pairs, each handle as stored', () => {
 	const csv = memberCsv(roster, FULL);
@@ -72,7 +74,7 @@ test('an imported pair goes through the save check, a pasted address becoming it
 	]);
 });
 
-test('bad pairs are reported in the preview by row, and nothing is applied', () => {
+test('a bad pair refuses its own row, and the other rows still apply', () => {
 	const { parsed, diff } = preview(
 		[
 			'Email,Links',
@@ -82,18 +84,22 @@ test('bad pairs are reported in the preview by row, and nothing is applied', () 
 			'dee@example.org,github:a github:b'
 		].join('\r\n') + '\r\n'
 	);
-	assert.equal(diff, null);
-	assert.deepEqual(parsed.errors, [
-		'row 3: Links: GitHub: the part after github.com/.',
-		'row 4: Links: "nopair" is not a site:handle pair.',
-		'row 5: Links: GitHub: only one link per site.'
+	assert.deepEqual(parsed.errors, []);
+	assert.deepEqual(refusedRows(diff), [
+		'row 3: links: GitHub: the part after github.com/',
+		'row 4: links: "nopair" is not a site:handle pair',
+		'row 5: links: GitHub: only one link per site'
 	]);
+	assert.deepEqual(
+		diff!.changed.map((c) => c.email),
+		['ada@example.org']
+	);
 });
 
 test('an import cell naming a site the skin does not offer is a row error', () => {
 	const { parsed, diff } = preview('Email,Links\r\nbo@example.org,myspace:bo\r\n');
-	assert.equal(diff, null);
-	assert.deepEqual(parsed.errors, ['row 2: Links: "myspace" is not a site this community offers.']);
+	assert.deepEqual(parsed.errors, []);
+	assert.deepEqual(refusedRows(diff), ['row 2: links: "myspace" is not a site this community offers']);
 });
 
 test('a json: links cell is a row error', () => {
@@ -101,8 +107,8 @@ test('a json: links cell is a row error', () => {
 	const { parsed, diff } = preview(
 		`Email,Links\r\nbo@example.org,"${cell.replaceAll('"', '""')}"\r\n`
 	);
-	assert.equal(diff, null);
-	assert.deepEqual(parsed.errors, [
-		'row 2: Links: write the links as site:handle pairs, not JSON.'
+	assert.deepEqual(parsed.errors, []);
+	assert.deepEqual(refusedRows(diff), [
+		'row 2: links: write the links as site:handle pairs, not JSON'
 	]);
 });

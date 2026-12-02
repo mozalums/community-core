@@ -2,17 +2,141 @@
 
 How to put the platform on a host, keep it updated, and move it. The site runs as the `Dockerfile` / `docker-compose.yml` stack behind a reverse proxy, on `adapter-node`. The examples use `www.example.org`, a checkout at `/srv/community/www`, and the default secrets directory `/data/secrets/lorem-host`; every one of those is yours to change, and [host configuration](#host-configuration-deploydeployenv) is where the paths are set.
 
-The compose project directory is the checkout, and every command here is relative to it. The deploying user needs sudo.
+The compose project directory is the checkout, and every command here is relative to it. [Rootless accounts](#rootless-accounts) is the recommended layout and needs no sudo at deploy time; [first install](#first-install) is the older layout on the host's root daemon, which does.
 
 **Develop locally, deploy by pulling.** A deploy host is not assumed to carry Node 22 or pnpm, so there is no `pnpm dev`, `check`, `test` or `build` on it: the only build that happens there happens inside the `Dockerfile`. On a host shared with other tenants there is a second reason, which is that an edit made in place is an unreviewed change to a machine other people depend on. Work locally, run the gate, push, then pull.
 
 `svelte.config.js` names one adapter unconditionally, so `pnpm build` has one output, `build/index.js`, wherever it runs.
 
+## Rootless accounts
+
+The layout `deploy/deploy.sh` expects unless `LOREM_DOCKER_MODE` says otherwise.
+Each environment (production, dev, a stage) gets its own account, and each account runs its own rootless `dockerd`.
+The repository's `Dockerfile` and its migration then run with that account's rights and no more, so a commit that reaches `main` can damage its own environment, but not the host and not the other environment.
+The examples use `community-prod` and `community-dev`, run from a checkout of core.
+
+**1. Packages and the launcher**, once per host.
+Ubuntu's `docker.io` ships `dockerd` and none of upstream's rootless tooling (no `dockerd-rootless.sh`, no `dockerd-rootless-setuptool.sh`), so core carries the launcher in `deploy/rootless/`:
+
+```bash
+sudo apt-get install -y uidmap rootlesskit slirp4netns
+sudo install -D -o root -g root -m 755 deploy/rootless/dockerd-rootless /usr/local/lib/lorem-host/dockerd-rootless
+```
+
+`dockerd-rootless` is the two-phase start upstream's `dockerd-rootless.sh` performs.
+The first run execs `rootlesskit`, which creates the user, mount and network namespaces and runs the launcher again inside them; the second run removes the host daemon's `/run/docker`, `/run/containerd` and `/run/xtables.lock` from its private copy of `/run` and execs `dockerd`.
+Ports publish through `rootlesskit`'s builtin driver, which binds on the host, so a `127.0.0.1` publish is reachable from the host's loopback.
+
+**2. One account per environment**, with no password and no sudo rights:
+
+```bash
+sudo adduser --disabled-password --gecos '' community-prod
+sudo chmod 750 /home/community-prod
+sudo loginctl enable-linger community-prod
+grep community-prod /etc/subuid /etc/subgid      # one range each; adduser allocates them
+sudo -l -U community-prod                         # must list nothing community-prod may run
+```
+
+Linger keeps the account's systemd user manager, and the daemon under it, running with nobody logged in.
+Repeat for `community-dev`.
+
+**3. The daemon**, a systemd user unit in each account, `deploy/rootless/docker.service`:
+
+```bash
+sudo -u community-prod mkdir -p /home/community-prod/.config/systemd/user
+sudo install -o community-prod -g community-prod -m 644 deploy/rootless/docker.service /home/community-prod/.config/systemd/user/docker.service
+sudo -u community-prod env XDG_RUNTIME_DIR=/run/user/$(id -u community-prod) systemctl --user enable --now docker
+sudo -u community-prod env DOCKER_HOST=unix:///run/user/$(id -u community-prod)/docker.sock docker info --format '{{.SecurityOptions}}'   # includes name=rootless
+```
+
+The socket is `$XDG_RUNTIME_DIR/docker.sock`.
+`deploy.sh` finds it there on its own; a `docker` typed by hand as the account needs `DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock`, or it talks to the root daemon's socket and is refused.
+
+**4. The checkout, secrets and dumps**, all owned by the account.
+As `community-prod`, clone as [pinned layout](#pinned-layout) shows, into `/home/community-prod/www`, and make two private directories:
+
+```bash
+mkdir -m 700 /home/community-prod/secrets /home/community-prod/dumps
+```
+
+Write `.env` and `postgres.env` into `secrets` with the values [first install](#first-install) step 4 describes, mode `600`, owned by the account.
+`deploy/bootstrap.sh` writes them `root:root` through sudo, so it is not the tool here.
+Then `core/deploy/deploy.env`:
+
+```dotenv
+LOREM_SECRETS_DIR=/home/community-prod/secrets
+LOREM_BACKUP_DIR=/home/community-prod/dumps
+LOREM_HOST_PORT=5880
+COMPOSE_PROJECT_NAME=community-prod
+LOREM_PEER_PATHS="/home/community-dev/secrets/.env /home/community-dev/.local/share/docker/volumes /home/community-dev/dumps"
+```
+
+Dev's file names its own directories, its own project, a port of its own (`5881`), and production's three paths.
+Keep `LOREM_PEER_PATHS` quoted: `deploy.sh` sources this file with bash and hands it to compose as a dotenv file, and an unquoted value with spaces runs the second path as a command.
+A rootless daemon keeps its volumes under the account's `~/.local/share/docker/volumes`, so the two environments' databases never share a daemon or a directory.
+
+**5. The proxy.** Each environment's nginx server block proxies to its own port: `proxy_pass http://127.0.0.1:5880;` for production, `5881` for dev.
+The app's `read_only`, `cap_drop: ALL` and `no-new-privileges` hold unchanged under a rootless daemon.
+
+**6. The CI key.** One key per account, in that account's `~/.ssh/authorized_keys`, forced to that account's own checkout's `core/deploy/forced-command.sh` with the environment's mode:
+
+```text
+restrict,command="/home/community-prod/www/core/deploy/forced-command.sh production" ssh-ed25519 AAAA... ci deploy prod
+restrict,command="/home/community-dev/dev/core/deploy/forced-command.sh dev" ssh-ed25519 AAAA... ci deploy dev
+```
+
+The first line goes in `community-prod`'s file and the second in `community-dev`'s.
+`dev` refuses any command the client sends and runs `deploy.sh --yes`, so dev deploys `origin/main`.
+`production` takes one commit SHA from `SSH_ORIGINAL_COMMAND`, 40 lowercase hex characters and nothing else, and runs `deploy.sh --yes --ref <sha>`; `deploy.sh` refuses it unless it is reachable from `origin/main`.
+Anything else exits 1 before `deploy.sh` starts.
+`deploy.sh` reads `SSH_ORIGINAL_COMMAND` too, so a key line that names `deploy.sh --yes` directly, as hosts carried before `forced-command.sh`, never deploys a different commit than the one requested.
+An empty request deploys `origin/main` as before; a full SHA deploys that commit; anything else, a request with `--rollback`, or one that differs from `--ref`, exits 1 before anything is fetched.
+That keeps the commit guarantee while a host is between the two lines; it does not replace installing the lines above, because only `forced-command.sh dev` refuses a SHA sent to the dev key.
+[CI deploys](#ci-deploys) says which workflow job sends what.
+
+**What `deploy.sh` checks, every run, before it fetches.**
+None of it uses sudo.
+The daemon socket is `DOCKER_HOST` when that names a unix socket, and `$XDG_RUNTIME_DIR/docker.sock` otherwise (`/run/user/<uid>/docker.sock` when `XDG_RUNTIME_DIR` is unset).
+A missing socket exits 2, naming `systemctl --user enable --now docker` and the sudo opt-in.
+The daemon must report `name=rootless`; a socket that reaches the root daemon (through the `docker` group, say) exits 2.
+`LOREM_SECRETS_DIR` and `LOREM_BACKUP_DIR` must be normalized absolute paths (no `.`, `..`, repeated or trailing slash), or it exits 4: compose resolves a relative path from core's directory and `deploy.sh` from the deployed checkout, so in the pinned layout the two would check and mount different directories.
+Both secrets files must be readable by the account, owned by it and exactly mode `600`, and the dumps directory `LOREM_BACKUP_DIR` must be a directory owned by it and exactly mode `700`, or it exits 4 with the `chown` and `chmod` to run; it never reaches for sudo to read them.
+Then the separation check, which exits 2 naming each failure:
+
+- `docker ps -a` lists the daemon's containers. Failing exits 2: an inventory that could not be read proves nothing.
+- `docker ps -a` shows only containers of this compose project, so the daemon is the account's own. The project is whatever `docker compose config` names for the commit that will run, resolved with the same files as the configuration checks below (dev's tracked settings included), so this comparison runs with them: before anything moves when the target is checked out, and after the fast-forward otherwise. A project query that fails exits 2, and a refusal after the fast-forward puts the work tree back like any other configuration refusal. A refused commit left on disk does not hold `--rollback` or a corrected deploy to its project.
+- `LOREM_PEER_PATHS` names exactly three normalized absolute paths, in order: the other environment's secrets file, its volumes directory and its dumps directory. Each must exist and be its own object: a repeated path, or a symlink to another entry, fails, because it leaves one resource unexamined. Where the account can see an entry, the first must not be a directory and must be unreadable, and the other two must be directories the account can neither list (`r`) nor enter (`x`), since search permission alone opens any file whose name is known. An entry behind a parent the account cannot enter passes, because nothing below that parent is reachable. Denial alone does not make it a separate resource, though: `deploy.sh` follows every symlink the account can see down to the first directory it cannot enter, and two entries that arrive at the same directory with the same names below it are one resource and fail. Distinct names under one closed home, as in the example above, are three resources. An entry whose route cannot be settled (a symlink loop, an unreadable symlink, or `..` below a closed directory) fails too. Symlink targets resolve the way the kernel resolves them, not as strings: a target such as `file/../secrets.env` or `file/` names nothing when `file` is not a directory, so the entry counts as missing and fails, however unreadable it looks. A symlink inside a closed directory is invisible to the account, so two distinct names below one closed directory pass as two resources even if one links to the other; keep the peer layout free of such links. Empty or unset fails, and so does a path that does not exist, because a typo would otherwise pass for isolation.
+
+**The isolation audit** is `deploy/deploy.sh --check-isolation`, run as each account against the other's paths.
+It makes every check above, naming the project from the checked-out commit with dev's tracked settings layered as a deploy layers them, then `sudo -n true`, which must fail, and prints `isolated:` only when all of them pass; it deploys nothing.
+A deploy skips the sudo probe so that it never invokes sudo at all, and so never prints `isolated:`.
+
+```bash
+sudo -u community-dev -i /home/community-dev/www/core/deploy/deploy.sh --check-isolation
+sudo -u community-prod -i /home/community-prod/www/core/deploy/deploy.sh --check-isolation
+```
+
+**Logs** stay on the `journald` driver.
+A rootless `dockerd` writes to the host's journal under the account's uid, and journald's retention applies to those entries as to every other, so the 30 days [operations](operations.md#logs) sets hold.
+Read them as root with `journalctl _UID=$(id -u community-prod)`.
+
+**Manual compose commands** drop the `sudo`: run them as the account, with the `dc` function [host configuration](#host-configuration-deploydeployenv) defines minus its `sudo`.
+
+**Not yet covered:** `deploy/backup.sh` still runs as root against the root daemon, so it cannot dump a rootless account's database.
+Until it can, a rootless environment's backups are `docker compose --profile backup run --rm -e DUMP_NAME=<file> backup` run as the account, into its own dumps directory.
+
+**The sudo layout** is `LOREM_DOCKER_MODE=sudo` in `deploy/deploy.env`: the host's root daemon, root-owned secrets, and sudo to reach both, as [first install](#first-install) and [deploy account](#deploy-account) describe.
+It is the less isolated choice.
+Whoever controls the deployed commit controls a root-equivalent process on a host that may serve other sites, and every environment on that daemon falls with the first.
+Choose it only for a host that cannot run rootless Docker.
+
 ## First install
 
 Standing this up on a host that has never run it. Ordered so the reversible steps come first: nothing is serving until step 7.
 
-**1. Prerequisites on the host.** Docker with the Compose v2 plugin, nginx, certbot, git. Node and pnpm are not needed: the image builds them. The deploying user needs `sudo` but **not** the `docker` group, which is root over every container on the box and a much larger grant than the deploy needs. `deploy/deploy.sh` resolves `sudo docker` on its own.
+These steps are the sudo layout (`LOREM_DOCKER_MODE=sudo`). On a host running [rootless accounts](#rootless-accounts), that section replaces steps 1, 3 and 4 and the `sudo` in every `dc`; steps 5 to 8 apply as written, run as the account.
+
+**1. Prerequisites on the host.** Docker with the Compose v2 plugin, nginx, certbot, git. Node and pnpm are not needed: the image builds them. The deploying user needs `sudo` but **not** the `docker` group, which is root over every container on the box and a much larger grant than the deploy needs. Set `LOREM_DOCKER_MODE=sudo` in `deploy/deploy.env` (step 3), and `deploy/deploy.sh` resolves `sudo docker` on its own.
 
 **2. A read-only deploy key**, so the host pulls with a credential of its own rather than a forwarded agent. On the host:
 
@@ -60,7 +184,7 @@ deploy/bootstrap.sh --dry-run                               # what it would crea
 deploy/bootstrap.sh --origin https://www.example.org
 ```
 
-It creates the directory, generates `postgres.env` with a random password, and writes `.env` from a template carrying **the same three database values**. That last part is the reason it exists: the database container spells the name `POSTGRES_DB` and the app spells it `POSTGRES_DATABASE`, so the pair is easy to write down twice and get wrong once. `--origin` also sets `PUBLIC_BASE_DOMAIN` to the apex, never `www`; [configuration](configuration.md#hostname-public_base_domain--origin) says why the cookie needs that.
+It creates the directory, generates `postgres.env` with a random password, and writes `.env` from a template carrying **the same three database values**. That last part is the reason it exists: the database container spells the name `POSTGRES_DB` and the app spells it `POSTGRES_DATABASE`, so the pair is easy to write down twice and get wrong once. `--origin` also sets `PUBLIC_BASE_DOMAIN` to the apex, never `www`; see [configuration](configuration.md#hostname-public_base_domain--origin) for the hostname settings.
 
 The template is `.env.example` unless `--env-example FILE` names another, which is how a community seeds its own values: keep a copy of `.env.example` with your domain and mail host in your skin, for example `skin/your-community/deploy/env.example`, and pass that. A relative path is read from the checkout root.
 
@@ -132,7 +256,7 @@ From here on, updates are [`deploy/deploy.sh`](#deploydeploysh).
 
 ## Host configuration (`deploy/deploy.env`)
 
-Where a deployment sits is configuration; what it is, is not. Seven values name a machine, and each has a default, so a host that takes the defaults needs no file at all:
+Where a deployment sits is configuration; what it is, is not. Twelve values name a machine, and each has a default, so a host that takes the defaults needs no file at all:
 
 | Variable               | Default                            | Read by                                                           |
 | ---------------------- | ---------------------------------- | ----------------------------------------------------------------- |
@@ -141,22 +265,32 @@ Where a deployment sits is configuration; what it is, is not. Seven values name 
 | `LOREM_HOST_PORT`      | `5880`                             | as above                                                          |
 | `LOREM_HEALTH_TIMEOUT` | `120`                              | `deploy.sh`                                                       |
 | `COMPOSE_PROJECT_NAME` | `lorem-host`                       | the project, and all three `container_name`s                      |
-| `LOREM_BACKUP_DIR`     | `/var/backups/lorem-host`          | the backup service's bind mount, and `backup.sh`                  |
+| `LOREM_BACKUP_DIR`     | `/var/backups/lorem-host`          | the backup service's bind mount, `backup.sh`, `deploy.sh`         |
 | `LOREM_BACKUP_LOCK`    | `/var/lock/lorem-host-backup.lock` | `backup.sh`                                                       |
+| `LOREM_DOCKER_MODE`    | `rootless`                         | `deploy.sh`                                                       |
+| `LOREM_PEER_PATHS`     | unset; rootless requires it        | `deploy.sh`'s separation check and `--check-isolation`            |
+| `LOREM_ENVIRONMENT`    | unset                              | `run.sh seed --reset`, which requires `dev`                       |
+| `COMPOSE_FILE`         | `docker-compose.yml`               | compose; dev adds `deploy/mailpit.compose.yml`                    |
+| `LOREM_MAIL_UI_PORT`   | `5891`                             | Mailpit's `ports:`, when dev loads it                             |
 
-- **`LOREM_SECRETS_DIR`** holds `.env` (the app), `postgres.env` (the database) and `backup.env`. Without it set, all three scripts and compose read the default, so moving it in one place and not the others is impossible.
+- **`LOREM_SECRETS_DIR`** holds `.env` (the app), `postgres.env` (the database) and `backup.env`. Without it set, all three scripts and compose read the default, so moving it in one place and not the others is impossible. An absolute path; `deploy.sh` refuses a relative one.
 - **`LOREM_BIND_ADDR`** is what the app container publishes on. Loopback because the reverse proxy is the only intended way in: `0.0.0.0` puts Node on the public interface, past every header and TLS setting the proxy applies.
 - **`LOREM_HOST_PORT`** is the published port. `deploy.sh` probes health on it, so a second stack that moves the port without setting this probes the first stack and reports itself healthy.
 - **`LOREM_HEALTH_TIMEOUT`** is how many seconds `deploy.sh` waits for `/healthz` before it prints the logs and exits 7.
 - **`COMPOSE_PROJECT_NAME`** names the project, the network, both volumes and the three containers. Changing it on a running host points the stack at new, empty volumes.
-- **`LOREM_BACKUP_DIR`** is where a dump waits between `pg_dump` and the remote confirming it. Root-owned `0700`; `backup.sh` creates it.
+- **`LOREM_BACKUP_DIR`** is where a dump waits between `pg_dump` and the remote confirming it. Mode `0700`, owned by root in the sudo layout, where `backup.sh` creates it, and by the account in the rootless layout. An absolute path; `deploy.sh` refuses a relative one.
 - **`LOREM_BACKUP_LOCK`** is the `flock` file that stops two backup runs overlapping.
+- **`LOREM_DOCKER_MODE`** picks the daemon. `rootless` uses this account's own rootless `dockerd` and never sudo; `sudo` uses the host's root daemon and root-owned secrets through sudo, the less isolated choice. Anything else exits 4. See [rootless accounts](#rootless-accounts).
+- **`LOREM_ENVIRONMENT`** declares a dev deployment. `dev` is the only value anything reads: `run.sh seed --reset` refuses without it, reading this file and never the shell. Unset on production. See [dev data](#dev-data).
+- **`COMPOSE_FILE`** is compose's own list of files to load, relative to core's checkout. Dev sets `docker-compose.yml:deploy/mailpit.compose.yml` to add its capture inbox; production leaves it unset.
+- **`LOREM_MAIL_UI_PORT`** is where a dev stack's Mailpit UI publishes on `LOREM_BIND_ADDR`, for the reverse proxy to serve at `/_mail/`.
+- **`LOREM_PEER_PATHS`** lists, space-separated and quoted, the other environment's secrets file, volumes directory and dumps directory, exactly three paths in that order. Spaces are the only separator, so no path may contain one; a newline, tab or any other control character anywhere in the value fails the check rather than ending the list early. In the rootless layout `deploy.sh` refuses to run while it is empty, while an entry is missing, repeated or in the wrong role, while this account can read the file or list or enter either directory, or while one does not exist.
 
 Copy `deploy/deploy.env.example` to `deploy/deploy.env` and uncomment what differs. **The file is gitignored on purpose**: `deploy.sh` refuses a dirty work tree, so a tracked edit, or an untracked `deploy/deploy.env` the ignore rule missed, fails every deploy with `The work tree has uncommitted changes`.
 
 `SKIN_DIR` is not a host fact and does not go here. It names the site, so it lives in the secrets `.env` with the site's other values (step 4 of [first install](#first-install)), and compose substitutes it into the `skin` build context of the `lorem-host`, `migrate` and `prune` images. A value here still works, because this file is handed to compose last and wins, but nothing in these pages puts one here.
 
-`deploy.sh`, `bootstrap.sh`, `backup.sh` and `run.sh` source it before their own constants. `deploy.sh` and `run.sh` also hand it to compose as `--env-file`, after the secrets file so the host facts win, because their compose calls go through sudo and sudo drops exported variables. Secrets themselves are never in here.
+`deploy.sh`, `bootstrap.sh`, `backup.sh` and `run.sh` source it before their own constants. `deploy.sh` and `run.sh` also hand it to compose as `--env-file`, after the secrets file so the host facts win, because in the sudo layout their compose calls go through sudo, and sudo drops exported variables. Secrets themselves are never in here.
 
 **A compose command typed by hand reads neither file on its own.** Compose reads `.env` in the project directory, and an exported variable does not survive sudo. So every manual command names both, in `deploy.sh`'s order: the secrets `.env` first, then `deploy/deploy.env`, so the host facts win. A build that names only `deploy/deploy.env` misses `SKIN_DIR` and compiles core's default skin. Define the command once per shell, from core's checkout:
 
@@ -187,39 +321,44 @@ deploy/deploy.sh --yes        # automation; implied when stdin is not a TTY
 deploy/deploy.sh --rollback   # back to the commit it last replaced
 ```
 
-| Option            | Meaning                                                                                                                                                                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-y`, `--yes`     | Do not prompt. Implied when stdin is not a TTY, which is how the CI deploy runs it.                                                                                                                                                         |
-| `-n`, `--dry-run` | Print the plan and exit without changing anything.                                                                                                                                                                                          |
-| `--ref REF`       | Deploy `REF` instead of `origin/main`. `REF` must still be reachable from `origin/main`, so it went through review; this picks an older reviewed commit, never an unmerged branch.                                                          |
-| `--rollback`      | Redeploy the commit this script last replaced. Code only: see below.                                                                                                                                                                        |
-| `--no-migrate`    | Skip the migration step. Only when the schema is known current: nothing gates the deploy on it, and `ensureSchema` at boot logs a failure and serves anyway.                                                                                |
-| `--no-verify`     | Skip the checks after the health wait: the build-commit comparison and the gate assertion in both directions. The deploy then exits 0 on a healthy container that may be the previous image or serving with the gate open. Not recommended. |
-| `-q`, `--quiet`   | Print warnings and errors only.                                                                                                                                                                                                             |
-| `--no-color`      | Disable color. `NO_COLOR` set to any value does the same.                                                                                                                                                                                   |
-| `-h`, `--help`    | Print usage and the exit codes, then exit 0.                                                                                                                                                                                                |
+| Option            | Meaning                                                                                                                                                                                                                                                              |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-y`, `--yes`     | Do not prompt. Implied when stdin is not a TTY, which is how the CI deploy runs it.                                                                                                                                                                                  |
+| `-n`, `--dry-run` | Print the plan and exit without changing anything.                                                                                                                                                                                                                   |
+| `--ref REF`       | Deploy `REF` instead of `origin/main`. `REF` must still be reachable from `origin/main`, so it went through review; this picks an older reviewed commit, never an unmerged branch.                                                                                   |
+| `--rollback`      | Redeploy the commit this script last replaced. Code only: see below.                                                                                                                                                                                                 |
+| `--no-migrate`    | Skip the migration step. Only when the schema is known current: nothing gates the deploy on it, and `ensureSchema` at boot logs a failure and serves anyway. Refused on dev (exit 1), whose deploy resets the data only after a migration.                           |
+| `--no-verify`     | Skip the checks after the health wait: the build-commit comparison and the gate assertion in both directions. The deploy then exits 0 on a healthy container that may be the previous image or serving with the gate open. Not recommended. Refused on dev (exit 1). |
+| `-q`, `--quiet`   | Print warnings and errors only.                                                                                                                                                                                                                                      |
+| `--no-color`      | Disable color. `NO_COLOR` set to any value does the same.                                                                                                                                                                                                            |
+| `-h`, `--help`    | Print usage and the exit codes, then exit 0.                                                                                                                                                                                                                         |
 
 It fetches, refuses anything not reachable from `origin/main`, fast-forwards, validates the secrets file, runs the migration step, rebuilds, waits for health, then checks the site is in the state the configuration asked for. Everything that can fail without touching the running site fails first, so a deploy that dies before the migration has changed nothing a visitor could notice.
 
-What it checks before touching anything:
+What it checks before touching anything. The application settings (`SITE_GATE`, `ORIGIN`, `PUBLIC_BASE_DOMAIN`, `MAIL_TRANSPORT`, `SMTP_HOST`) are read from `docker compose config` for the app service, after compose has applied its dotenv syntax, interpolation and file precedence, so the check sees the values the container gets. The secrets in that output stay inside the `python3` that reads it.
 
-| Check                                               | Why it fails the deploy                                                                                   |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Not root; `git`, `docker`, `curl` present           | Root leaves root-owned files in the work tree                                                             |
-| Clean work tree, on `main`                          | Fast-forwarding over a host edit either fails or discards it silently                                     |
-| Target reachable from `origin/main`                 | The only evidence available on the host that a pull request merged it                                     |
-| Checkout is an ancestor of the target               | A fast-forward to an older commit succeeds without moving, and would build the local tree under its stamp |
-| `SITE_GATE` is `off`/`password`, and has a password | The app throws on anything else, so the container would restart-loop                                      |
-| `ORIGIN`, `PUBLIC_BASE_DOMAIN` non-empty            | A missing `ORIGIN` fails every form action while pages keep loading                                       |
-| Secrets file readable, and its mode                 | `env_file` failing open means a container with no configuration                                           |
-| `postgres.env` readable, and carries all three keys | The credentials are written twice by design; a gap starts a database the app cannot authenticate against  |
-| `docker compose config` validates                   | Cheaper than finding out during `up`                                                                      |
+| Check                                                             | Why it fails the deploy                                                                                         |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Not root; `git`, `docker`, `curl`, `python3` present              | Root leaves root-owned files in the work tree                                                                   |
+| Clean work tree, on `main`                                        | Fast-forwarding over a host edit either fails or discards it silently                                           |
+| Target reachable from `origin/main`                               | The only evidence available on the host that a pull request merged it                                           |
+| Checkout is an ancestor of the target                             | A fast-forward to an older commit succeeds without moving, and would build the local tree under its stamp       |
+| `SITE_GATE` is `off`/`password`, and has a password               | The app throws on anything else, so the container would restart-loop                                            |
+| `ORIGIN`, `PUBLIC_BASE_DOMAIN` non-empty                          | A missing `ORIGIN` fails every form action while pages keep loading                                             |
+| Secrets file readable, and its mode                               | `env_file` failing open means a container with no configuration                                                 |
+| `postgres.env` readable, and carries all three keys               | The credentials are written twice by design; a gap starts a database the app cannot authenticate against        |
+| `docker compose config` validates                                 | Cheaper than finding out during `up`                                                                            |
+| On dev, the tracked `deploy/dev.env` sets `LOREM_ENVIRONMENT=dev` | A file that declares anything else could carry production values into dev; checked again after the fast-forward |
+| Off dev, no `SMTP_HOST` or `COMPOSE_FILE` naming Mailpit          | Production's sign-in mail would go to a capture inbox, or nowhere, while the deploy reports success             |
+| On dev, the app and `migrate` resolve `LOREM_ENVIRONMENT=dev`     | Without the overlay in `COMPOSE_FILE` the tracked settings were checked but never reach the containers          |
+
+The configuration checks read the files of the commit that will run. When the target is the checked-out commit they run before anything moves. When it is not, the target is checked after the fast-forward and before the migration, and a refusal there (exit 4) puts the work tree, core and the records under `.git/lorem-deploy/` back where the run found them, so the next deploy or `--rollback` starts from the release still serving. A refused commit that is checked out anyway, by a run killed before it could restore or a pull by hand, refuses a deploy of itself but not `--rollback` or a deploy of a corrected commit: the check on the tree that would be replaced only prints a warning.
 
 After the restart it asserts the gate matches the configuration in both directions: `SITE_GATE=password` must serve the password form, and `SITE_GATE` off must not. It also compares the two values the running container reports with the ones it built: the commit (`LOREM_BUILD_SHA`) and core's release tag (`CORE_TAG`, empty when core's commit carries none). A container that reports no commit fails the check, as does either value differing; `--no-verify` skips both. The landing page footer shows both.
 
 It does **not** run `pnpm check`, `pnpm test` or `pnpm build`, since the host is not assumed to carry Node or pnpm. That gate belongs in CI; reachability from `origin/main` is what stands in for it on the host.
 
-Exit codes: `1` usage, `2` precondition, `3` fetch or auth, `4` config, `5` migration, `6` build or start, `7` verification.
+Exit codes: `1` usage, `2` precondition, `3` fetch or auth, `4` config, `5` migration, `6` build or start, `7` verification, `8` dev data reset (dev only, see [Dev data](#dev-data)).
 
 **When a deploy updates `deploy/deploy.sh` itself, run it twice.** Bash parsed the function bodies before the fast-forward replaced the file, so that run executes the previous version. The script says so on the way out (`re-run deploy/deploy.sh: it updated itself this run`). It runs from a copy in `/tmp`, because bash reads a script by byte offset and rewriting the file underneath a running process lands later reads in the middle of a different line.
 
@@ -236,6 +375,8 @@ sudo diff -q /etc/nginx/sites-available/community.conf <your server block>
 ## Pinned layout
 
 A community that keeps its skin in its own repository pins core inside it as a git submodule at `core`, always on a release tag. The host then checks out the site's repository, and `deploy.sh`, which lives in core, deploys the repository above it.
+
+On a host running [rootless accounts](#rootless-accounts), each environment's account holds its own clone in its home (`/home/community-prod/www`), and its CI key is forced to that clone's `core/deploy/forced-command.sh`, which runs `core/deploy/deploy.sh --yes`, with `--ref <sha>` for production, as step 6 of [rootless accounts](#rootless-accounts) shows. The examples below use `/srv/community/www`; the steps are the same in either place.
 
 **Clone with the submodule.** A plain clone leaves `core` empty, and `deploy.sh` is inside it:
 
@@ -289,34 +430,102 @@ Read [upgrading](upgrading.md) for the releases in between before you merge it. 
 
 ## CI deploys
 
-A site deploys from its own repository, not from core: core's `.github/workflows/ci.yml` tests and has no deploy job. The site repository's `.github/workflows/ci.yml` ([skin repository](skin-repository.md#ci-workflow)) validates the skin, builds and runs core's tests on every push to `main` and every pull request. On a push to `main` that passes, a second job connects to the host over SSH and runs `deploy/deploy.sh`, so the test gate the host cannot run has run before the deploy starts.
+A site deploys from its own repository, not from core: core's `.github/workflows/ci.yml` tests and has no deploy job. The site repository's `.github/workflows/ci.yml` ([skin repository](skin-repository.md#ci-workflow)) validates the skin, builds and runs core's tests on every push to `main`, every pull request and every promotion. A pull request deploys nowhere. On a push to `main` that passes, the `dev` job connects to dev's account over SSH. On a `workflow_dispatch` with a `commit` input that passes, and only once that commit is on `main` and dev's `/healthz` reports it, the `production` job connects to production's account. Either way the test gate the host cannot run has run before the deploy starts. [Releasing](releasing.md#promoting-to-production) gives the promotion steps.
 
-Three repository secrets are required and one is optional. The deploy job **skips and stays green** when any of the three is missing, so a fork nobody has wired up does not carry a permanently red check:
+Each environment takes four repository secrets, prefixed `DEV_` or `PROD_`. The three required ones fail their job when missing, so a deploy that deployed nothing never reads as green; a repository that deploys nowhere sets the variable `DEPLOY_DISABLED=true`, which the `dev` job honors. The production job also reads the repository variable `DEV_URL`, dev's origin.
 
-| Secret               | Value                                                                                                                 |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `DEPLOY_SSH_KEY`     | Required. Private half of a key made for this.                                                                        |
-| `DEPLOY_HOST`        | Required. The host to reach, for example `www.example.org`.                                                           |
-| `DEPLOY_KNOWN_HOSTS` | Required. Output of `ssh-keyscan -t ed25519 <host>`.                                                                  |
-| `DEPLOY_USER`        | Optional, default `deploy`. The account that owns the checkout. Unset, the job still deploys, connecting as `deploy`. |
+| Secret                 | Value                                                                                                                 |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `*_DEPLOY_SSH_KEY`     | Required. Private half of a key made for this environment.                                                            |
+| `*_DEPLOY_HOST`        | Required. The host to reach, for example `www.example.org`.                                                           |
+| `*_DEPLOY_KNOWN_HOSTS` | Required. Output of `ssh-keyscan -t ed25519 <host>`.                                                                  |
+| `*_DEPLOY_USER`        | Optional, default `deploy`. The account that owns the checkout. Unset, the job still deploys, connecting as `deploy`. |
 
-**The key is constrained on the host, not in the workflow.** Give it a forced command in `~/.ssh/authorized_keys`:
+**The key is constrained on the host, not in the workflow.** Give each key the forced command for its environment, as [rootless accounts](#rootless-accounts) step 6 shows. For a checkout of core at `/srv/community/www`, as on the sudo layout:
 
 ```text
-command="/srv/community/www/deploy/deploy.sh --yes",no-port-forwarding,no-agent-forwarding,no-pty,no-X11-forwarding ssh-ed25519 AAAA... ci deploy
+restrict,command="/srv/community/www/deploy/forced-command.sh production" ssh-ed25519 AAAA... ci deploy prod
 ```
 
-A key restricted this way cannot open a shell, forward a port or run anything else, so the worst a leaked `DEPLOY_SSH_KEY` buys is a deploy of `main`. The workflow sends no command of its own: one would be ignored, and writing it down would put the policy in two places where only the host's copy is enforced.
+A key restricted this way cannot open a shell, forward a port or run anything else. The dev key's forced command refuses any command, so the worst a leaked `DEV_DEPLOY_SSH_KEY` buys is a deploy of `main` to dev. The production key's forced command takes nothing but a 40-character commit SHA, and `deploy.sh` refuses one not reachable from `origin/main` or behind the checkout, so a leaked `PROD_DEPLOY_SSH_KEY` buys a deploy of a newer merged commit to production, without dev having run it. The promotion's checks live in the workflow; the host enforces only that the commit is merged.
 
-`DEPLOY_KNOWN_HOSTS` is not optional and not replaceable with `StrictHostKeyChecking=accept-new`. Every runner is a fresh machine, so trust-on-first-use there trusts whatever answers the first attempt.
+`*_DEPLOY_KNOWN_HOSTS` is not optional and not replaceable with `StrictHostKeyChecking=accept-new`. Every runner is a fresh machine, so trust-on-first-use there trusts whatever answers the first attempt.
 
 A merge carrying a migration that needs the app stopped fails at the migrate step with the old container still serving; run the [migrations](#migrations) sequence on the host by hand, then let the next merge deploy normally.
 
 The workflow's actions are pinned to commit SHAs rather than tags like `@v7`, because a tag is a pointer its publisher can move.
 
+## Dev data
+
+A dev deployment that every merge reaches is read by everyone who can merge, and by every tester holding its gate password. So it holds no real member: it runs on seeded data, every dev deploy resets it, and testers sign in as fixed test identities whose mail lands in a capture inbox only they can open. The same capture is why a dev stack can never email a real person.
+
+**Never copy production's database into dev.** A dump restored there is the whole member directory behind a password that is handed around on purpose. If a copy already exists, delete it before turning this on: dev's `postgres-data` volume (`docker compose down -v` as dev's account removes it with the rest of the project's volumes), any dump in dev's dumps directory, and avatars, which live in that database. Then check that `SELECT email FROM member` holds only seeded rows.
+
+**Declare the environment and load the dev overlay**, in dev's `deploy/deploy.env`:
+
+```dotenv
+LOREM_ENVIRONMENT=dev
+COMPOSE_FILE=docker-compose.yml:deploy/mailpit.compose.yml
+LOREM_MAIL_UI_PORT=5891
+```
+
+`LOREM_ENVIRONMENT=dev` is read from this file alone, never from the shell, by `deploy.sh` and `run.sh`. It is what makes every deploy reset the data and what lets either script load the tracked dev settings below. Production leaves it unset (or sets `production`), and `deploy.sh` then refuses a `COMPOSE_FILE` that loads `deploy/mailpit.compose.yml` or an `SMTP_HOST` that names Mailpit, before anything runs.
+
+`COMPOSE_FILE` adds `deploy/mailpit.compose.yml` to every compose call `deploy.sh` and `run.sh` make, since both hand this file to compose. It needs Compose 2.24.4 or later, and adds four things, all absent from `docker-compose.yml`:
+
+- **`mailpit`**, a [Mailpit](https://mailpit.axllent.org/) capture inbox on the project network. Its SMTP port is published nowhere; its web UI publishes on `LOREM_BIND_ADDR:LOREM_MAIL_UI_PORT` for the reverse proxy, under `/_mail/`. Mail is held under `/tmp` in the container and is gone after a restart.
+- **`mailpit-tls`**, a one-shot that writes a self-signed certificate for the name `mailpit` into a volume the first time it runs. The app's SMTP client requires STARTTLS, a verified certificate and AUTH, and has no switch to relax any of them, so Mailpit serves that certificate and accepts any credentials.
+- **On the app**, `NODE_EXTRA_CA_CERTS` pointing at that certificate, mounted read-only. It is the one certificate the app trusts beyond the public ones, valid for one name that resolves only on dev's network.
+- **On the app and `migrate`**, the site's tracked dev settings loaded under the secrets file.
+
+**Commit the dev settings** to the site's repository as `deploy/dev.env` in the skin's directory (`$SKIN_DIR/deploy/dev.env`, so `../deploy/dev.env` from core when the skin is the site repository's root). It holds every dev setting that is a secret on no host:
+
+```dotenv
+LOREM_ENVIRONMENT=dev
+ORIGIN=https://dev.example.org
+PUBLIC_BASE_DOMAIN=example.org
+POSTGRES_USER=lorem
+POSTGRES_DATABASE=lorem
+SITE_GATE=password
+SITE_GATE_PASSWORD=<the tester password>
+MAIL_TRANSPORT=smtp
+SMTP_HOST=mailpit
+SMTP_PORT=1025
+SMTP_USER=dev
+SMTP_PASSWORD=dev
+ADMIN_SUBJECTS=email:admin@example.test
+```
+
+A tracked dev settings file belongs only in a private repository: it holds the password that opens dev's site and inbox, and anyone who can read the repository can sign in as every persona. `deploy.sh` reads it only on a deployment whose `deploy/deploy.env` declares dev, and only while the file itself sets `LOREM_ENVIRONMENT=dev`; anything else stops the deploy with exit 4 before the migration, so a production value committed there never loads. That value is decoded from the file alone under compose's dotenv rules (compose-go v2.17.0), so `export`, quoting, escapes, inline comments and the last assignment all count, and a file may build the value from its own earlier assignments. Nothing outside the file is in scope: not a dev value in the secrets `.env`, `deploy/deploy.env` or the shell, not what docker needs to run (`DOCKER_HOST`, `HOME`, `PATH`, the CLI's own plugin variables), and not the `PWD` and project name compose generates from the checkout directory, so the same file gets the same verdict wherever it is checked out. Compose itself cannot decode with that scope, so the scripts carry a port of its rules and ask compose (the plugin binary `docker info` names, with `PWD` pinned empty and then nonempty) to decode the same file on every run; a file the two read differently is refused. `--check-isolation` and `run.sh` apply the same check before they load the file. It is checked again after the fast-forward, so the settings a deploy fetches are the ones it applies, and changing the tester password is a commit to the site's `main`. The account's secrets `.env` sits on top and wins on any key both set; it keeps only what is a secret everywhere (the session key, the database password), so every other setting the app and `migrate` need, the hostname pair and the database identity included, belongs here. `run.sh` layers and checks the file the same way. Both find it by asking compose for `SKIN_DIR` over the same files and environment their compose calls use, so any spelling compose accepts (quoted, interpolated, with an inline comment, or set only in the secrets `.env`) selects the file the overlay loads. Set `SKIN_DIR` in `deploy/deploy.env` or the secrets `.env`, never in the dev settings file: one there would move the overlay to a file nobody checked, so both scripts refuse it.
+
+Mailpit's UI asks for user `tester` and `SITE_GATE_PASSWORD`, so one password opens the site and the inbox. Compose refuses to start `mailpit` without it. It cannot contain a space, because Mailpit splits that setting on spaces.
+
+**Serve the inbox** at `/_mail/` on dev's virtual host, a `location /_mail/` block that proxies to `127.0.0.1:<LOREM_MAIL_UI_PORT>` with the `Upgrade` and `Connection` headers set, because the UI pushes new mail over a websocket. The reverse proxy adds no password of its own: Mailpit asks for it.
+
+**Seed the test identities.** `pnpm seed --personas` adds two login accounts and a cast to the site's default group, all on `example.test`, which no real mailbox can hold. The login accounts are invented people and the same on every skin:
+
+| Address               | Name        | Role                                                                    |
+| --------------------- | ----------- | ----------------------------------------------------------------------- |
+| `admin@example.test`  | Test Admin  | superadmin, once `ADMIN_SUBJECTS` lists it, and the group's group admin |
+| `member@example.test` | Test Member | an ordinary member with a full profile and no admin grant               |
+
+The cast fills the directory. Core's is thirty free and open source software leaders, developers and advocates, in `src/lib/server/personas.ts`; one of them each is a member with every field filled, a member with only the required fields, a member whose profile is not public, a pending membership request with no member row, and a signed-in non-member with no request, and the rest are ordinary members. A cast row names a real person, so the seed writes their name, what they are publicly known for and the decade it started into the bio, and nothing else true: every private or contact value is labeled `Example` or sits on `example.org`, and no row has a photo. A community replaces the cast by exporting its own persona table from its skin, the `personas` key in `skin.yaml` ([Dev personas](skin.md#dev-personas)); the seed reads it from the skin compiled into the image, so the table reaches the deploy's reset with the rest of the skin.
+
+Profile values come from the running skin's fields, so the personas fit whatever the community collects. Re-running is idempotent and puts back whatever a tester changed on a persona. The seed warns when `ADMIN_SUBJECTS` lacks the admin login account.
+
+**Reset.** Every dev deploy resets dev's data: after the new build's migrations have run against the data the previous build left (the path production's data takes) and the deploy has verified the running container, `deploy.sh` empties every table, keeps the schema and its migration history, and seeds again with the personas. A failed migration or verification stops the deploy first and leaves the data alone; a failed reset exits 8 with the new build serving. The same reset runs on demand:
+
+```bash
+deploy/run.sh seed --reset
+```
+
+It refuses, before docker is touched, unless `deploy/deploy.env` itself sets `LOREM_ENVIRONMENT=dev`. A value exported in the shell does not count. The script inside the container checks again, so `pnpm seed --reset` refuses on the same terms. Sessions in Redis survive a reset; a tester signed in as a persona stays signed in as that address.
+
+**Sign in as a persona:** request a link for its address at `/login`, open `/_mail/`, open the message and follow the link. Enrolling a passkey on the persona afterwards works as it does for anyone, until the next deploy resets it away.
+
 ## Deploy account
 
-A dedicated account, here `deploy`, so the log tells an automated deploy from a person at a terminal. It owns the checkout, holds its own fetch key, and borrows root for a short list of commands.
+The sudo layout's account. [Rootless accounts](#rootless-accounts) replaces all of this with one unprivileged account per environment. A dedicated account, here `deploy`, so the log tells an automated deploy from a person at a terminal. It owns the checkout, holds its own fetch key, and borrows root for a short list of commands.
 
 **It owns the checkout.** `deploy.sh` fast-forwards and writes `.git/lorem-deploy/prior-commit`, so the checkout is owned by the account. Leave its parent `root:root`: nothing in the deploy writes there, and a root-owned parent means the deploy identity cannot create siblings or swap out the checkout wholesale.
 
@@ -345,14 +554,14 @@ Changing `LOREM_SECRETS_DIR` means changing those paths with it. Validate with `
 
 ## Key rotation
 
-A host holds up to four credentials, and each one is replaced the same way: put the new one in place, prove it, then remove the old one.
+A host holds up to four credentials, two on each environment's account in the rootless layout, and each one is replaced the same way: put the new one in place, prove it, then remove the old one.
 
-| Credential        | Lives in                                                 | Grants                                     |
-| ----------------- | -------------------------------------------------------- | ------------------------------------------ |
-| Site deploy key   | the deploy account's `~/.ssh/`, a deploy key on the site | read the site repository                   |
-| Core deploy key   | the same `~/.ssh/`, under `Host github-core`             | read core while it is private              |
-| `DEPLOY_SSH_KEY`  | a site repository secret, and `authorized_keys` on host  | run `deploy.sh --yes` on the host, no more |
-| `CORE_READ_TOKEN` | a site repository secret                                 | CI's checkout of the site and core         |
+| Credential            | Lives in                                                     | Grants                                                  |
+| --------------------- | ------------------------------------------------------------ | ------------------------------------------------------- |
+| Site deploy key       | the deploy account's `~/.ssh/`, a deploy key on the site     | read the site repository                                |
+| Core deploy key       | the same `~/.ssh/`, under `Host github-core`                 | read core while it is private                           |
+| `DEV_DEPLOY_SSH_KEY`  | a site repository secret, and dev's `authorized_keys`        | deploy `origin/main` to dev, no more                    |
+| `PROD_DEPLOY_SSH_KEY` | a site repository secret, and production's `authorized_keys` | deploy a commit on `origin/main` to production, no more |
 
 **Routine rotation keeps the deploy working throughout.** A repository accepts several deploy keys and `authorized_keys` several lines, so the old and new keys overlap:
 
@@ -361,9 +570,9 @@ A host holds up to four credentials, and each one is replaced the same way: put 
 3. Move the new file into place and prove it the way [first install](#first-install) does: `ssh -o BatchMode=yes -T git@github.com` names the repository, and `git push --dry-run` is refused.
 4. Remove the old key: `gh repo deploy-key list --repo <owner>/<site>` gives its id, then `gh repo deploy-key delete <id> --repo <owner>/<site>`.
 
-The core key is the same four steps against core's repository and the `github-core` alias, proven with `git -C core fetch --dry-run`. For `DEPLOY_SSH_KEY`, add the new public half to `authorized_keys` with the same forced command, set the secret with `gh secret set DEPLOY_SSH_KEY --repo <owner>/<site> < key`, push a change to `main` or re-run the last deploy job, and delete the old `authorized_keys` line once that run deploys. `CORE_READ_TOKEN` is a fine-grained token with Contents read on core and the site ([skin repository](skin-repository.md) says why both); make the new one, set the secret, re-run CI, then revoke the old token in GitHub's settings.
+The core key is the same four steps against core's repository and the `github-core` alias, proven with `git -C core fetch --dry-run`. For `DEV_DEPLOY_SSH_KEY`, add the new public half to dev's `authorized_keys` with the same forced command, set the secret with `gh secret set DEV_DEPLOY_SSH_KEY --repo <owner>/<site> < key`, re-run the last `dev` job, and delete the old `authorized_keys` line once that run deploys. `PROD_DEPLOY_SSH_KEY` is the same against production's account, proven by [promoting](releasing.md#promoting-to-production) the commit production already runs, which redeploys it.
 
-**A leaked key is removed first.** Delete the deploy key, the `authorized_keys` line or the token before making its replacement, and accept that deploys stop until the new one is in. The overlap that keeps a routine rotation smooth is a window for whoever holds the leaked one. Then check what it could have reached: a read-only deploy key reads the repository, so assume its contents are known; a leaked `DEPLOY_SSH_KEY` could only redeploy `main`, so compare the checkout's `git reflog` on the host with the deploy runs in GitHub Actions.
+**A leaked key is removed first.** Delete the deploy key, the `authorized_keys` line or the token before making its replacement, and accept that deploys stop until the new one is in. The overlap that keeps a routine rotation smooth is a window for whoever holds the leaked one. Then check what it could have reached: a read-only deploy key reads the repository, so assume its contents are known; a leaked `DEV_DEPLOY_SSH_KEY` could only redeploy `main` to dev, and a leaked `PROD_DEPLOY_SSH_KEY` only a commit on `main` to production, so compare the checkout's `git reflog` on the host with the deploy runs in GitHub Actions.
 
 ## Migrations
 
@@ -381,7 +590,7 @@ The `&&` is the gate: a migrate step that exits non-zero ends the chain before `
 
 `dc` is the function from [host configuration](#host-configuration-deploydeployenv). `deploy/deploy.sh` runs that sequence with the checks around it. The three commands are what to fall back on when the script itself is the problem.
 
-**Migration 13 needs the app stopped.** So do 15 and 16. Each changes what a running app reads: 13 moves member values between `data` and `private_data`, 15 drops columns an older app selects by name, 16 drops the two document columns. While any of them is pending, `scripts/migrate.ts` refuses to apply anything unless `LOREM_WRITERS_STOPPED` names the target database and no other client is connected to it, and it says which of the two failed. A database with no `schema_migrations` table yet has never served an app and is exempt, so a first install migrates with no stop. A database at migration 9 applies 10 through 13, and on through 16, together in one transaction. Take a dump first (see [backups](operations.md#backups)); it is the only rollback. Then, on the host and by hand:
+**Migration 13 needs the app stopped.** So do 15, 16, 22 and 23. Each changes what a running app reads or writes: 13 moves member values between `data` and `private_data`, 15 drops columns an older app selects by name, 16 drops the two document columns, 22 drops `member.linkedin`, and 23 trims each member's retired usernames to the cap once, which an older app would refill with no cap after the trim commits. While any of them is pending, `scripts/migrate.ts` refuses to apply anything unless `LOREM_WRITERS_STOPPED` names the target database and no other client is connected to it, and it says which of the two failed. A database with no `schema_migrations` table yet has never served an app and is exempt, so a first install migrates with no stop. A database at migration 9 applies 10 through 13, and on through 16, together in one transaction. Take a dump first (see [backups](operations.md#backups)); it is the only rollback. Then, on the host and by hand:
 
 ```bash
 git pull --ff-only

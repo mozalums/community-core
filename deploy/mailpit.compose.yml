@@ -1,0 +1,120 @@
+# A dev deployment's mail: a Mailpit capture inbox in place of a real relay, so
+# a dev stack can never email a real person and a tester reads every sign-in
+# link in one place. Loaded only by a deployment whose deploy/deploy.env says so:
+#
+#   COMPOSE_FILE=docker-compose.yml:deploy/mailpit.compose.yml
+#
+# Never by production: docker-compose.yml has no mail service at all, and
+# deploy/deploy.sh refuses a deployment whose deploy/deploy.env does not set
+# LOREM_ENVIRONMENT=dev if its COMPOSE_FILE loads this file or its SMTP_HOST
+# names Mailpit. See docs/deployment.md, "Dev data".
+#
+# This overlay also layers the site's tracked dev settings, deploy/dev.env in
+# the skin's directory, under the secrets file for the app and the scripts.
+# `!override` because a plain overlay merges env_file lists with the base's
+# file first, which would let the tracked file override the account's secrets.
+# Needs Compose 2.24.4 or later.
+#
+# The app keeps its one SMTP transport, with the posture src/lib/server/smtp.ts
+# enforces: STARTTLS, a verified certificate, AUTH. Mailpit therefore serves a
+# certificate for the name `mailpit`, generated here once into a volume, and the
+# app trusts that one certificate through NODE_EXTRA_CA_CERTS. Turning the
+# check off for dev instead would put a switch in production's code that
+# relaxes it.
+
+services:
+  # One-shot. Writes a self-signed certificate for `mailpit` on first start and
+  # leaves an existing one alone, so restarts keep the key the app trusts.
+  # None of the stack's images carries the openssl CLI, hence this one.
+  mailpit-tls:
+    build:
+      dockerfile_inline: |
+        FROM alpine:3.22
+        RUN apk add --no-cache openssl
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        [ -s /tls/cert.pem ] && [ -s /tls/key.pem ] && exit 0
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+          -subj /CN=mailpit -addext subjectAltName=DNS:mailpit \
+          -keyout /tls/key.pem.part -out /tls/cert.pem.part
+        chmod 644 /tls/cert.pem.part
+        chmod 600 /tls/key.pem.part
+        mv /tls/key.pem.part /tls/key.pem
+        mv /tls/cert.pem.part /tls/cert.pem
+    volumes:
+      - mailpit-tls:/tls
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+
+  mailpit:
+    image: axllent/mailpit:v1.28.0@sha256:c076638db1e15662150be4fb62b8a6e96ef6ba5bde90c838a0239225854830f7
+    container_name: ${COMPOSE_PROJECT_NAME:-lorem-host}-mailpit
+    restart: unless-stopped
+    depends_on:
+      mailpit-tls:
+        condition: service_completed_successfully
+    # The web UI only, and on loopback, for nginx to proxy at /_mail/. SMTP
+    # (1025) is published nowhere: the app reaches it by service name on this
+    # network, and nothing outside the network has a reason to submit mail.
+    ports:
+      - '${LOREM_BIND_ADDR:-127.0.0.1}:${LOREM_MAIL_UI_PORT:-5891}:8025'
+    environment:
+      MP_WEBROOT: /_mail/
+      # The site gate's password, so a tester holds one secret for both doors.
+      # Mailpit's UI asks for a user name as well; it is `tester`. A password
+      # with a space in it cannot be used here: Mailpit splits this value on
+      # spaces into user:password pairs.
+      MP_UI_AUTH: 'tester:${SITE_GATE_PASSWORD:?the dev mail inbox shares the site gate password: set SITE_GATE=password and SITE_GATE_PASSWORD in the site tracked deploy/dev.env}'
+      MP_SMTP_TLS_CERT: /tls/cert.pem
+      MP_SMTP_TLS_KEY: /tls/key.pem
+      MP_SMTP_REQUIRE_STARTTLS: 'true'
+      # The app must authenticate (smtp.ts will not submit without AUTH), and
+      # any credentials pass: the port is reachable from this network alone.
+      MP_SMTP_AUTH_ACCEPT_ANY: 'true'
+      MP_MAX_MESSAGES: '500'
+      MP_DISABLE_VERSION_CHECK: 'true'
+    volumes:
+      - mailpit-tls:/tls:ro
+    # Mail is held in a database under /tmp and lost on restart, which is
+    # what a capture inbox wants: no copy of a sign-in link outlives the stack.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    logging:
+      driver: journald
+      options:
+        tag: 'community-{{.Name}}'
+
+  lorem-host:
+    depends_on:
+      mailpit:
+        condition: service_healthy
+    env_file: !override
+      - path: ${SKIN_DIR:-skin/default}/deploy/dev.env
+        required: false
+      - ${LOREM_SECRETS_DIR:-/data/secrets/lorem-host}/.env
+    environment:
+      NODE_EXTRA_CA_CERTS: /mailpit-tls/cert.pem
+    volumes:
+      - mailpit-tls:/mailpit-tls:ro
+
+  # The seed reads ADMIN_SUBJECTS and the reset's declaration from here.
+  migrate:
+    env_file: !override
+      - path: ${SKIN_DIR:-skin/default}/deploy/dev.env
+        required: false
+      - ${LOREM_SECRETS_DIR:-/data/secrets/lorem-host}/.env
+
+volumes:
+  mailpit-tls:

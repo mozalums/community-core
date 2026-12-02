@@ -77,8 +77,10 @@ mock.module('$lib/server/members', {
 			admin || (!!u && u.subject === m.identSubject)
 	}
 });
+mock.module('$lib/server/admin', { namedExports: { isAdmin: () => false } });
 mock.module('$lib/server/avatars', {
 	namedExports: {
+		avatarIdForOrCreate: async () => 'pub-1',
 		avatarIdFor: async () => null,
 		deleteAvatar: async () => {},
 		putAvatar: async (_e: string, b: Buffer) => {
@@ -203,7 +205,8 @@ test('R7: with no avatar-role field an upload is stored and the member row is le
 	const res = await avatar.POST({ params: routeParams, locals, request: req, url } as never);
 	assert.equal(res.status, 200);
 	assert.equal(stored.length, 1);
-	assert.ok(!log.some((t) => /^\s*UPDATE member|^BEGIN$/.test(t)), 'the member row was written');
+	assert.ok(!log.some((t) => /^\s*UPDATE member/.test(t)), 'the member row was written');
+	assert.ok(log.some((t) => /INSERT INTO audit_event/.test(t)), 'the upload left no audit row');
 });
 
 test('R5: the member, not an admin, saves their own private field and it commits', async () => {

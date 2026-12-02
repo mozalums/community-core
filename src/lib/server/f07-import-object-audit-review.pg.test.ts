@@ -55,22 +55,27 @@ async function applyText(g: Fixture, text: string, channel: 'admin' | 'cli') {
 
 for (const channel of ['admin', 'cli'] as const) {
   for (const operation of ['addition', 'edit'] as const) {
-    test(`R2: ${channel} ${operation} accepts an object with an own toString data key`, opts, async () => {
+    // An object is no value a profile save submits for First Name (B41), so
+    // the row is refused: an addition adds nobody and an edit changes nothing.
+    // The own toString key must not break the refusal or its message.
+    test(`R2: ${channel} ${operation} refuses an object with an own toString data key`, opts, async () => {
       const g = await fixture(`f7-r3-object-${channel}-${operation}`, operation === 'edit' ? '{"name":"Old"}' : undefined);
       const value = '{"toString":"a stored value","nested":[9007199254740993]}';
       const result = await applyText(g, formatCsv([['Email', 'Name'], [g.email, 'json:' + value]]), channel);
       assert.equal(result.ok, true, JSON.stringify(result));
-      const after = (await pool.query('SELECT name, data::text AS data, data->\'name\' = $2::jsonb AS exact FROM member WHERE group_id = $1', [g.id, value])).rows[0];
-      assert.equal(after.exact, true, JSON.stringify(after));
-      assert.equal(after.name, '[object Object]');
+      assert.equal(result.added ?? result.diff.added.length, 0);
+      assert.equal(result.changed ?? result.diff.changed.length, 0);
+      const rows = (await pool.query('SELECT name, data::text AS data FROM member WHERE group_id = $1', [g.id])).rows;
+      assert.deepEqual(rows, operation === 'edit' ? [{ name: 'legacy name', data: '{"name": "Old"}' }] : []);
     });
   }
-  test(`R2 control: ${channel} preserves nested exact numbers on addition, explicit edit and unrelated edit`, opts, async () => {
-    const g = await fixture(`f7-r3-nested-${channel}`);
+  test(`R2 control: ${channel} refuses nested exact numbers in First Name and preserves stored ones on an unrelated edit`, opts, async () => {
+    const g = await fixture(`f7-r3-nested-${channel}`, '{"name":[[9007199254740997],false]}');
     for (const value of ['[9007199254740993,[1e400,null],{"n":9007199254740995}]', '[[9007199254740997],false]']) {
       const result = await applyText(g, formatCsv([['Email', 'Name'], [g.email, 'json:' + value]]), channel);
       assert.equal(result.ok, true, JSON.stringify(result));
-      const after = (await pool.query('SELECT data->\'name\' = $2::jsonb AS exact FROM member WHERE group_id = $1', [g.id, value])).rows[0];
+      assert.equal(result.changed ?? result.diff.changed.length, 0);
+      const after = (await pool.query('SELECT data->\'name\' = $2::jsonb AS exact FROM member WHERE group_id = $1', [g.id, '[[9007199254740997],false]'])).rows[0];
       assert.equal(after.exact, true);
     }
     await pool.query('UPDATE member SET private_data = $2::jsonb WHERE group_id = $1', [g.id, '{"x.Keep":{"n":[9007199254740999]}}']);

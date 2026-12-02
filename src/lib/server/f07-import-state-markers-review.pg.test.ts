@@ -39,12 +39,20 @@ async function applyText(g: Fixture, text: string, channel: 'admin' | 'cli') {
 for (const channel of ['admin', 'cli'] as const) {
   // The stored Email clearing tests need an email-role field, which the default
   // skin does not declare: src/lib/skin/every-role/f07-import-state-markers.pg.test.ts.
-  test(`R2/R14 control: ${channel} nested object keys and exact numbers survive edits with complete audit field evidence`, opts, async () => {
+  test(`R2/R14 control: ${channel} json: text values keep complete audit field evidence and every other JSON kind is refused`, opts, async () => {
     const g = await fixture(`f7-r4-kinds-${channel}`);
     const values = ['true', '"true"', '42', '"42"', '{"toJSON":"data","toString":null,"valueOf":false,"n":[9007199254740993]}', '[{"toString":1,"valueOf":2,"__proto__":3},9007199254740995]', '"json:true"', '""'];
     for (const raw of values) {
+      const before = (await pool.query('SELECT data, private_data FROM member WHERE group_id=$1', [g.id])).rows[0];
       const result = await applyText(g, formatCsv([['Email','Name','Bio','Phone'],[g.email,'json:'+raw,'json:'+raw,'json:'+raw]]), channel);
       assert.equal(result.ok, true, JSON.stringify(result));
+      // Name, Bio and Phone take text, so a json: value of any other kind
+      // refuses the row (B41) and the member keeps what it held.
+      if (typeof JSON.parse(raw) !== 'string') {
+        assert.equal(result.changed ?? result.diff.changed.length, 0, raw);
+        assert.deepEqual((await pool.query('SELECT data, private_data FROM member WHERE group_id=$1', [g.id])).rows[0], before);
+        continue;
+      }
       const after = (await pool.query('SELECT data, data->\'bio\' = $2::jsonb AS exact FROM member WHERE group_id=$1', [g.id, raw])).rows[0];
       assert.equal(raw === '""' ? !Object.hasOwn(after.data, 'bio') : after.exact, true);
       const audit = (await pool.query("SELECT before, after, meta FROM audit_event WHERE run_id=$1 AND action='member.import-updated'", [result.runId])).rows[0];

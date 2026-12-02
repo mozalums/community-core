@@ -59,12 +59,17 @@ test('R3: an explicit all-empty CSV record is a blank-email error, never a remov
 
 test('R7: JSONB plan persistence must not change the preview digest for a structured value', opts, async () => {
   const g = await fixture('f7-review-plan-order', 1, { bio: 'old' });
+  // The object is refused for a text field (B41), so it reaches the stored
+  // plan as a refused row; apply recomputes the digest from that plan and
+  // succeeds only if persistence left it unchanged.
   const p = await preview(g, formatCsv([['Email', 'Bio'], [g.emails[0], 'json:{"z":1,"a":2}']]));
   assert.ok(p.ok && p.planId, JSON.stringify(p));
+  assert.deepEqual(p.diff.refused.map((r: any) => r.key), ['bio']);
   const result = await apply(g, p);
   assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.changed, 0);
   const { rows } = await pool.query('SELECT data FROM member WHERE group_id = $1', [g.id]);
-  assert.deepEqual(rows[0].data.bio, { a: 2, z: 1 });
+  assert.equal(rows[0].data.bio, 'old');
 });
 
 test('R2: editing Bio preserves an absent numeric First Name and applies successfully', opts, async () => {

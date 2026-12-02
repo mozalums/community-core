@@ -49,7 +49,11 @@ test('F8 R6: docs/features.md has a Passkeys section that matches the code', () 
 	assert.match(doc, new RegExp(`up to ${nick} characters`), 'nickname length');
 
 	const store = read('src/lib/server/passkey-store.ts');
-	for (const option of ["residentKey: 'required'", "userVerification: 'preferred'"]) {
+	for (const option of [
+		"residentKey: 'required'",
+		"userVerification: 'required'",
+		'requireUserVerification: true'
+	]) {
 		assert.ok(store.includes(option), `the store no longer sets ${option}`);
 		assert.ok(doc.includes(`\`${option}\``), `the section does not state ${option}`);
 	}

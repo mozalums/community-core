@@ -258,29 +258,38 @@ test(
 );
 
 test(
-	'pg R7: exponent numbers and nested objects survive the stored plan, and a numeric First Name is editable',
+	'pg R7: json: numbers and nested objects in text fields are refused through the stored plan, and a numeric First Name is editable',
 	opts,
 	async () => {
+		// Name and Bio take text, so a json: number or object refuses its row
+		// (B41). The refusal is in the stored plan, and apply recomputes the
+		// same digest from it, exponent and exact numbers included.
 		const text =
 			'Email,Name,Bio\r\n' +
 			'm0@example.com,json:42,"json:{""z"":{""y"":1e2,""x"":2},""a"":9007199254740993}"\r\n' +
 			'new@example.com,json:7,\r\n';
 		const out = await previewAndApply(text, 'merge');
-		assert.ok(out.ok && out.added === 1 && out.changed === 1, JSON.stringify(out));
+		assert.ok(out.ok && out.added === 0 && out.changed === 0, JSON.stringify(out));
 		const { rows } = await pool!.query<{ email: string; name: string; data: string }>(
 			`SELECT email::text AS email, name, data::text AS data FROM member
 			  WHERE group_id = $1 AND email IN ('m0@example.com', 'new@example.com') ORDER BY email`,
 			[group.id]
 		);
 		assert.deepEqual(
-			rows.map((r) => [r.email, r.name]),
-			[
-				['M0@Example.com', '42'],
-				['new@example.com', '7']
-			]
+			rows.map((r) => [r.email, r.name, r.data]),
+			[['M0@Example.com', 'M0', '{"name": "M0", "country": "=H0"}']]
 		);
-		assert.match(rows[0].data, /"a": 9007199254740993/);
-		assert.match(rows[0].data, /"name": 42/);
+		await pool!.query(
+			`UPDATE member SET data = data || '{"name":42}' WHERE group_id = $1 AND email = 'M0@Example.com'`,
+			[group.id]
+		);
+		const edit = await previewAndApply('Email,Name\r\nm0@example.com,Forty two\r\n', 'merge');
+		assert.ok(edit.ok && edit.changed === 1, JSON.stringify(edit));
+		const { rows: edited } = await pool!.query<{ name: string; first: unknown }>(
+			`SELECT name, data->'name' AS first FROM member WHERE group_id = $1 AND email = 'M0@Example.com'`,
+			[group.id]
+		);
+		assert.deepEqual(edited, [{ name: 'Forty two', first: 'Forty two' }]);
 	}
 );
 
@@ -297,7 +306,9 @@ test(
 			'm0@example.com,"json:[{""valueOf"":""x""},1]","json:{""toString"":1,""valueOf"":{}}",,\r\n' +
 			'm1@example.com,M1,,+1 Road,"json:""json:true"""\r\n';
 		const out = await previewAndApply(text, 'merge');
-		assert.ok(out.ok && out.changed === 2, JSON.stringify(out));
+		// m0's array and object are refused for text fields (B41); m1's
+		// json: string is text and applies beside it.
+		assert.ok(out.ok && out.changed === 1, JSON.stringify(out));
 		const { rows } = await pool!.query<{
 			email: string;
 			name: string;
@@ -311,7 +322,7 @@ test(
 		assert.deepEqual(
 			rows.map((r) => [r.name, r.city, r.bio]),
 			[
-				['[object Object],1', '[object Object]', null],
+				['M0', null, null],
 				['M1', null, 'json:true']
 			]
 		);
@@ -322,17 +333,7 @@ test(
 		);
 		assert.deepEqual(
 			audit.map((r) => [r.before, r.after]),
-			[
-				[
-					{ name: 'M0', city: '', phone: '<set>' },
-					{
-						name: 'json:[{"valueOf":"x"},1]',
-						city: 'json:{"toString":1,"valueOf":{}}',
-						phone: '<empty>'
-					}
-				],
-				[{ bio: 'json:true' }, { bio: 'json:"json:true"' }]
-			]
+			[[{ bio: 'json:true' }, { bio: 'json:"json:true"' }]]
 		);
 	}
 );

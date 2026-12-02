@@ -1,4 +1,5 @@
 import { sveltekit } from '@sveltejs/kit/vite';
+import { mdsvex } from 'mdsvex';
 import { defineConfig } from 'vite';
 import { skinPlugin } from './src/lib/skin/load';
 
@@ -7,7 +8,7 @@ import { skinPlugin } from './src/lib/skin/load';
 // the next port up belongs to. Dev and preview differ deliberately: preview
 // shares 5880 with the production container, dev does not, so both can run.
 export default defineConfig({
-	plugins: [skinPlugin(), sveltekit()],
+	plugins: [skinPlugin(), mdsvex({ extensions: ['.md'] }), sveltekit()],
 	server: {
 		port: 5870,
 		strictPort: true

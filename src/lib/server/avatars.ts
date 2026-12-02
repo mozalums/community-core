@@ -173,14 +173,19 @@ export async function avatarIdFor(email: string): Promise<string | null> {
 	return rows[0]?.public_id ?? null;
 }
 
+type RowsQueryable = {
+	query(text: string, values?: unknown[]): Promise<{ rows: { public_id: string }[] }>;
+};
+
 export async function putAvatar(
 	email: string,
 	bytes: Buffer,
-	contentType: string
+	contentType: string,
+	db: RowsQueryable = { query }
 ): Promise<string> {
 	// public_id is untouched on conflict: replacing a photo keeps the URL already
 	// mirrored into the sheet and rendered in any open page.
-	const { rows } = await query<{ public_id: string }>(
+	const { rows } = await db.query(
 		`INSERT INTO member_avatar (email_md5, email, bytes, content_type, updated_at, source)
 		 VALUES ($1, $2, $3, $4, now(), 'upload')
 		 ON CONFLICT (email_md5) DO UPDATE

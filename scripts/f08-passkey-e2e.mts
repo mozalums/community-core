@@ -3,8 +3,9 @@
 // as the fixture src/lib/server/passkeys.test.ts verifies, so the unit tests
 // check responses a real authenticator produced.
 //
-// Needs a build served on a `*.localhost` name (a secure context with a real
-// registrable domain, so the apex-scoped cookie and the apex rpID both work):
+// Needs a build served on a `*.localhost` name: Chromium treats it as a secure
+// context over plain http, so the Secure, host-only `__Host-` session cookie
+// works, and it has a real registrable domain for the apex rpID:
 //
 //   PUBLIC_BASE_DOMAIN=f08.localhost ORIGIN=http://www.f08.localhost:5899 PORT=5899 \
 //     POSTGRES_…=… REDIS_URL=… node build
@@ -19,7 +20,7 @@ import { launchChromium } from './chromium.ts';
 
 const BASE = process.env.BASE_URL ?? 'http://www.f08.localhost:5899';
 const PREFIX = (process.env.LOREM_REDIS_PREFIX || 'lorem-prod').replace(/:$/, '');
-const COOKIE = process.env.SESSION_COOKIE_NAME ?? 'community_session';
+const COOKIE = process.env.SESSION_COOKIE_NAME ?? '__Host-community_session';
 const MEMBER_ID = '6f0f8a7e-3c1d-4b2a-9e5f-0a1b2c3d4e5f';
 const EMAIL = 'passkey-e2e@example.org';
 const NICKNAME = 'Virtual authenticator';
@@ -49,7 +50,7 @@ await redis.connect();
 const sid = randomUUID();
 const subject = `email:${EMAIL}`;
 await redis.set(
-	`${PREFIX}:session:${sid}`,
+	`${PREFIX}:host:session:${sid}`,
 	JSON.stringify({
 		user: { id: subject, subject, email: EMAIL, name: '', image: '' },
 		accessToken: '',
@@ -101,8 +102,21 @@ await context.route(/\/passkeys?$/, async (route) => {
 	return route.fulfill({ response: res, json: body });
 });
 
+// The cookie is the app host's alone; the rpID is the apex, shared by every host.
+// It carries every production session attribute, because an accepted name
+// such as `__Host-Http-` makes the browser refuse a cookie missing HttpOnly.
 const host = new URL(BASE).hostname.replace(/^www\./, '');
-await context.addCookies([{ name: COOKIE, value: sid, domain: `.${host}`, path: '/' }]);
+await context.addCookies([
+	{
+		name: COOKIE,
+		value: sid,
+		domain: new URL(BASE).hostname,
+		path: '/',
+		secure: true,
+		httpOnly: true,
+		sameSite: 'Lax'
+	}
+]);
 await page.goto(`${BASE}/members/${MEMBER_ID}/edit`);
 await page.fill('#passkey-nickname', NICKNAME);
 await page.click('text=Add a passkey');

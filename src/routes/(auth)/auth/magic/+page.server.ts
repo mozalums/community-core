@@ -12,7 +12,7 @@ import {
 	SESSION_TTL
 } from '$lib/server/session-store';
 import { refreshOnSignIn } from '$lib/server/gravatar';
-import { destForLog } from '$lib/callback-path';
+import { destForLog, safeLocalPath } from '$lib/callback-path';
 import { log } from '$lib/server/log';
 import type { PageServerLoad, Actions } from './$types';
 
@@ -56,7 +56,7 @@ export const actions: Actions = {
 			email: payload.email,
 			dest: destForLog(payload.callbackUrl)
 		});
-		throw redirect(303, payload.callbackUrl);
+		throw redirect(303, safeLocalPath(payload.callbackUrl));
 	},
 
 	// The way out of every dead end: expired, already used, or prefetched by

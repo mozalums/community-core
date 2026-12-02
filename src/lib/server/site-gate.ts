@@ -30,8 +30,15 @@
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Handle } from '@sveltejs/kit';
+import { safeLocalPath } from '$lib/callback-path';
 
 export const GATE_COOKIE_NAME = 'community_gate';
+
+// Host-only, like the session cookie, and `__Host-` prefixed wherever it is
+// Secure; the prefix needs Secure, which plain-http dev cannot set.
+export function gateCookieName(secure: boolean): string {
+	return secure ? `__Host-${GATE_COOKIE_NAME}` : GATE_COOKIE_NAME;
+}
 
 // The only path that skips the gate, matched exactly so there is no prefix for
 // a crafted path to sit under.
@@ -48,8 +55,11 @@ const EXEMPT_PATHS = ['/healthz'];
 const DEFAULT_MAX_AGE = 60 * 60 * 24 * 30;
 
 // Domain separation, so the cookie key is not the passphrase itself and a
-// stolen cookie cannot be worked backwards into the value people type.
-const KEY_CONTEXT = 'lorem-site-gate-v1';
+// stolen cookie cannot be worked backwards into the value people type. v1
+// signed the pass the apex-scoped cookie carried to every host under the apex;
+// v2 signs only host-only passes, so a v1 value replayed under the current
+// cookie name fails the MAC with the passphrase unchanged.
+const KEY_CONTEXT = 'lorem-site-gate-v2';
 
 export type GateConfig = { mode: 'off' } | { mode: 'password'; password: string; maxAge: number };
 
@@ -217,22 +227,19 @@ async function overAttemptLimit(event: Parameters<Handle>[0]['event']): Promise<
 	}
 }
 
-export function createSiteGate(
-	config: GateConfig,
-	opts: { secure: boolean; domain?: string }
-): Handle {
+export function createSiteGate(config: GateConfig, opts: { secure: boolean }): Handle {
 	if (config.mode === 'off') {
 		return ({ event, resolve }) => resolve(event);
 	}
 
 	const { password, maxAge } = config;
+	const cookieName = gateCookieName(opts.secure);
 	const cookieFlags = [
 		'Path=/',
 		`Max-Age=${maxAge}`,
 		'HttpOnly',
 		'SameSite=Lax',
-		opts.secure ? 'Secure' : null,
-		opts.domain ? `Domain=${opts.domain}` : null
+		opts.secure ? 'Secure' : null
 	]
 		.filter(Boolean)
 		.join('; ');
@@ -240,7 +247,7 @@ export function createSiteGate(
 	return async ({ event, resolve }) => {
 		if (EXEMPT_PATHS.includes(event.url.pathname)) return resolve(event);
 
-		if (cookieValid(event.cookies.get(GATE_COOKIE_NAME), password)) {
+		if (cookieValid(event.cookies.get(cookieName), password)) {
 			const response = await resolve(event);
 			response.headers.set('x-robots-tag', 'noindex, nofollow');
 			return response;
@@ -273,8 +280,8 @@ export function createSiteGate(
 					return new Response(null, {
 						status: 303,
 						headers: {
-							location: `${event.url.pathname}${event.url.search}`,
-							'set-cookie': `${GATE_COOKIE_NAME}=${issueCookieValue(password, maxAge)}; ${cookieFlags}`,
+							location: safeLocalPath(`${event.url.pathname}${event.url.search}`, '/'),
+							'set-cookie': `${cookieName}=${issueCookieValue(password, maxAge)}; ${cookieFlags}`,
 							'cache-control': 'no-store',
 							'x-robots-tag': 'noindex, nofollow'
 						}

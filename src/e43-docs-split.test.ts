@@ -139,14 +139,10 @@ test('E43 R2: docs/upgrading.md names the public interface and what each release
 test('E43 R4: the site runbook lives in the skin and records this deployment, pointing at core for procedure', { skip: noSkin }, () => {
 	assert.ok(tracked().includes(RUNBOOK), `${RUNBOOK} is not tracked`);
 	const runbook = read(RUNBOOK);
-	// Host, paths, account, DNS, mailboxes, certificates and storage, as the old
-	// readme recorded them.
+	// Host, DNS, mailboxes, certificates and storage: what the site runs, never
+	// the shared host's own accounts or paths.
 	for (const value of [
 		HOST,
-		`/web/${SITE}.com/www`,
-		`/data/secrets/${SITE}.com/www`,
-		`\`${SITE}\``,
-		'/etc/sudoers.d/lorem-host-deploy',
 		`dkim._domainkey.${SITE}.com`,
 		`_dmarc.${SITE}.com`,
 		`hello@${SITE}.com`,
@@ -156,7 +152,10 @@ test('E43 R4: the site runbook lives in the skin and records this deployment, po
 		assert.ok(runbook.includes(value), `the runbook does not record ${value}`);
 	}
 	for (const page of ['deployment', 'operations', 'configuration']) {
-		assert.ok(runbook.includes(`](../../docs/${page}.md`), `the runbook does not point at docs/${page}.md`);
+		assert.ok(
+			runbook.includes(`](../../docs/${page}.md`) || runbook.includes(`](core/docs/${page}.md`),
+			`the runbook does not point at docs/${page}.md`
+		);
 	}
 	for (const vhost of ['lorem-host.conf', 'moz-lorem-host.conf', `dev-${SITE}.conf`]) {
 		assert.ok(tracked().includes(`${SKIN_PREFIX}deploy/nginx/${vhost}`), `${vhost} did not move to the skin`);

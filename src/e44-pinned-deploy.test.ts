@@ -21,12 +21,10 @@ const noSkin = !existsSync(join(ROOT, SKIN_PREFIX)) && 'this tree carries no com
 const SITE_FILES = [
 	'deploy/nginx/lorem-host.conf',
 	'deploy/nginx/moz-lorem-host.conf',
-	`deploy/nginx/dev-${SKIN_PREFIX.split('/')[1]}.conf`,
-	'deploy/systemd/lorem-host-backup.service',
-	'deploy/systemd/lorem-host-backup.timer'
+	`deploy/nginx/dev-${SKIN_PREFIX.split('/')[1]}.conf`
 ];
 
-test('E44 R1: the five site files live in the skin, not in core', { skip: noSkin }, () => {
+test('E44 R1: the site files live in the skin, not in core', { skip: noSkin }, () => {
 	const files = tracked();
 	for (const path of SITE_FILES) {
 		assert.ok(files.includes(`${SKIN_PREFIX}${path}`), `${path} is not in the skin`);

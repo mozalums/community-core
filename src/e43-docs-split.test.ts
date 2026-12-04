@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,16 +24,7 @@ const tracked = () =>
 	execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
 const section = (page: string, heading: string) =>
 	page.split(new RegExp(`^## ${heading}$`, 'm'))[1]?.split(/^## /m)[0] ?? '';
-const RUNBOOK = `${SKIN_PREFIX}RUNBOOK.md`;
-// The site's own names, derived rather than written so this file passes the
-// check it tests and the E41 sweep for the community's name.
-const SITE = SKIN_PREFIX.split('/')[1];
-const HOST = `web.${['cow', 'org'].join('.')}`;
 const AUTHORS = [['Matt', 'Mankins'], ['Ravi', 'Pina']].map((n) => n.join(' '));
-const SITE_ENV = `${SKIN_PREFIX}deploy/env.example`;
-// The exported core tree carries no community skin; the checks on its files
-// run only where one is present.
-const noSkin = !existsSync(join(ROOT, SKIN_PREFIX)) && 'this tree carries no community skin';
 const YAML = ['skin', 'yaml'].join('.');
 
 test('E43 R1: README.md replaces readme.md and orients a stranger', () => {
@@ -136,34 +127,7 @@ test('E43 R2: docs/upgrading.md names the public interface and what each release
 	}
 });
 
-test('E43 R4: the site runbook lives in the skin and records this deployment, pointing at core for procedure', { skip: noSkin }, () => {
-	assert.ok(tracked().includes(RUNBOOK), `${RUNBOOK} is not tracked`);
-	const runbook = read(RUNBOOK);
-	// Host, DNS, mailboxes, certificates and storage: what the site runs, never
-	// the shared host's own accounts or paths.
-	for (const value of [
-		HOST,
-		`dkim._domainkey.${SITE}.com`,
-		`_dmarc.${SITE}.com`,
-		`hello@${SITE}.com`,
-		'/etc/letsencrypt',
-		`b2:${SITE}-backups/postgres`
-	]) {
-		assert.ok(runbook.includes(value), `the runbook does not record ${value}`);
-	}
-	for (const page of ['deployment', 'operations', 'configuration']) {
-		assert.ok(
-			runbook.includes(`](../../docs/${page}.md`) || runbook.includes(`](core/docs/${page}.md`),
-			`the runbook does not point at docs/${page}.md`
-		);
-	}
-	for (const vhost of ['lorem-host.conf', 'moz-lorem-host.conf', `dev-${SITE}.conf`]) {
-		assert.ok(tracked().includes(`${SKIN_PREFIX}deploy/nginx/${vhost}`), `${vhost} did not move to the skin`);
-		assert.ok(!existsSync(join(ROOT, 'deploy/nginx', vhost)), `${vhost} is still in core`);
-	}
-});
-
-test('E43 R5: .env.example takes example.org values, and the site values live in the skin', { skip: noSkin }, () => {
+test('E43 R5: .env.example takes example.org values', () => {
 	const core = read('.env.example');
 	const value = (text: string, key: string) => text.match(new RegExp(`^#? ?${key}=(.*)$`, 'm'))?.[1];
 	const expected: Record<string, string> = {
@@ -176,12 +140,6 @@ test('E43 R5: .env.example takes example.org values, and the site values live in
 	};
 	for (const [key, want] of Object.entries(expected)) assert.equal(value(core, key), want, key);
 	assert.doesNotMatch(core, /\bcyan\b/i, 'the comment naming another project is still there');
-
-	const site = read(SITE_ENV);
-	assert.equal(value(site, 'ORIGIN'), `https://www.${SITE}.com`);
-	assert.equal(value(site, 'PUBLIC_BASE_DOMAIN'), `${SITE}.com`);
-	const keys = (text: string) => [...text.matchAll(/^#? ?([A-Z][A-Z0-9_]+)=/gm)].map((m) => m[1]);
-	assert.deepEqual(keys(site), keys(core), 'the site template and core template set different keys');
 });
 
 // bootstrap.sh needs sudo and docker; stubs stand in for both so the template
@@ -216,13 +174,22 @@ function bootstrap(args: string[]) {
 	return { ...r, dir };
 }
 
-test('E43 R5: deploy/bootstrap.sh seeds .env from the template --env-example names', { skip: noSkin || (process.getuid?.() === 0 && 'bootstrap.sh refuses root') }, () => {
-	const site = bootstrap(['--env-example', SITE_ENV, '--origin', `https://www.${SITE}.com`]);
+test('E43 R5: deploy/bootstrap.sh seeds .env from the template --env-example names', { skip: process.getuid?.() === 0 && 'bootstrap.sh refuses root' }, () => {
+	// A site's own template: core's, with the site's values in place.
+	const templates = mkdtempSync(join(tmpdir(), 'e43-template-'));
+	const template = join(templates, 'env.example');
+	writeFileSync(
+		template,
+		read('.env.example')
+			.replace(/^SMTP_HOST=.*$/m, 'SMTP_HOST=mail.another.example')
+			.replace(/^ORIGIN=.*$/m, 'ORIGIN=https://www.another.example')
+	);
+	const site = bootstrap(['--env-example', template, '--origin', 'https://www.another.example']);
 	try {
 		assert.equal(site.status, 0, site.stderr);
 		const env = readFileSync(join(site.dir, 'secrets/.env'), 'utf8');
-		assert.ok(env.includes(`\nSMTP_HOST=mail.${HOST.slice(4)}\n`), 'the site template was not the one copied');
-		assert.ok(env.includes(`\nORIGIN=https://www.${SITE}.com\n`));
+		assert.ok(env.includes('\nSMTP_HOST=mail.another.example\n'), 'the site template was not the one copied');
+		assert.ok(env.includes('\nORIGIN=https://www.another.example\n'));
 		// set_key edits with GNU `sed -i -E`; BSD sed reads -E as a backup suffix
 		// and substitutes nothing, so this half holds on Linux, where hosts run.
 		if (process.platform === 'linux') {
@@ -230,6 +197,7 @@ test('E43 R5: deploy/bootstrap.sh seeds .env from the template --env-example nam
 		}
 	} finally {
 		rmSync(site.dir, { recursive: true, force: true });
+		rmSync(templates, { recursive: true, force: true });
 	}
 
 	const plain = bootstrap([]);

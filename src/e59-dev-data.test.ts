@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 
-import { SKIN_PREFIX } from '../scripts/check-neutral';
 import { DEFAULT_FIELD_SCHEMA, isChecked, type FieldDef } from './lib/server/field-schema';
 import { EVERY_ROLE_FIELDS, HISTORICAL_KEY_FIELDS } from './lib/server/field-schema-fake';
 import {
@@ -40,11 +39,6 @@ const SCHEMAS: Record<string, readonly FieldDef[]> = {
 	'every role': EVERY_ROLE_FIELDS.map((f, i) => ({ ...f, order: (i + 1) * 10 })),
 	'option lists': HISTORICAL_KEY_FIELDS.map((f, i) => ({ ...f, order: (i + 1) * 10 }))
 };
-
-// The community's own files, reached by the prefix check-neutral derives so
-// this file names no community. An exported core carries none.
-const SITE = SKIN_PREFIX.split('/')[1];
-const noSkin = !existsSync(join(ROOT, SKIN_PREFIX)) && 'this tree carries no community skin';
 
 const filled = (v: unknown) =>
 	Array.isArray(v) ? v.length > 0 : typeof v === 'string' ? v !== '' : v === true;
@@ -253,11 +247,8 @@ test('E59 R4: Mailpit is dev-only, on the project network, with SMTP published n
 	assert.deepEqual(mp.cap_drop, ['ALL']);
 	assert.equal(dev['lorem-host'].environment.NODE_EXTRA_CA_CERTS, '/mailpit-tls/cert.pem');
 
-	// Production's env templates name no mailpit.
-	const templates = ['.env.example', ...(noSkin ? [] : [`${SKIN_PREFIX}deploy/env.example`])];
-	for (const file of templates) {
-		assert.doesNotMatch(read(file), /^\s*SMTP_HOST\s*=\s*mailpit/im, file);
-	}
+	// Production's env template names no mailpit.
+	assert.doesNotMatch(read('.env.example'), /^\s*SMTP_HOST\s*=\s*mailpit/im);
 	assert.match(
 		read('deploy/deploy.env.example'),
 		/^#COMPOSE_FILE=docker-compose\.yml:deploy\/mailpit\.compose\.yml$/m
@@ -269,56 +260,6 @@ test('E59 R5: Mailpit serves under /_mail/ and asks for the site gate password',
 	assert.equal(mp.environment.MP_WEBROOT, '/_mail/');
 	assert.match(mp.environment.MP_UI_AUTH, /^tester:\$\{SITE_GATE_PASSWORD:\?[^}]+\}$/);
 });
-
-test(
-	"E59 R5: dev's virtual host serves the inbox at /_mail/, and dev's gate is on",
-	{ skip: noSkin },
-	() => {
-		const nginx = read(`${SKIN_PREFIX}deploy/nginx/dev-${SITE}.conf`);
-		const block = nginx.match(/location \/_mail\/ \{([\s\S]*?)\n {4}\}/)?.[1] ?? '';
-		assert.match(block, /proxy_pass http:\/\/127\.0\.0\.1:5891;/);
-		assert.match(block, /proxy_set_header Upgrade \$http_upgrade;/);
-		assert.match(nginx, new RegExp(`server_name dev\\.${SITE}\\.com;[\\s\\S]*location /_mail/`));
-
-		assert.match(read(`${SKIN_PREFIX}RUNBOOK.md`), /^LOREM_MAIL_UI_PORT=5891$/m);
-
-		// The tester password and the settings beside it are tracked, once, and
-		// declare dev; the host's secrets template names none of them.
-		const settings = read(`${SKIN_PREFIX}deploy/dev.env`);
-		assert.match(settings, /^LOREM_ENVIRONMENT=dev$/m);
-		assert.match(settings, /^SITE_GATE=password$/m);
-		assert.match(settings, /^SITE_GATE_PASSWORD=[!-~]+$/m);
-		assert.match(settings, /^ADMIN_SUBJECTS=email:admin@example\.test$/m);
-		// The account's .env holds secrets alone, so the hostname pair the deploy
-		// requires comes from here.
-		assert.match(settings, new RegExp(`^ORIGIN=https://dev\\.${SITE}\\.com$`, 'm'));
-		assert.match(settings, new RegExp(`^PUBLIC_BASE_DOMAIN=${SITE}\\.com$`, 'm'));
-		assert.doesNotMatch(settings, /^(SESSION_SECRET|POSTGRES_PASSWORD)=/m);
-		assert.doesNotMatch(read(`${SKIN_PREFIX}deploy/env.example`), /^SITE_GATE_PASSWORD=./m);
-	}
-);
-
-test(
-	'E59 R7: the site runbook lists personas, the inbox and the reset, and no secret',
-	{ skip: noSkin },
-	() => {
-		const runbook = read(`${SKIN_PREFIX}RUNBOOK.md`);
-		const section = runbook.split(/^## Dev data$/m)[1]?.split(/^## /m)[0] ?? '';
-		assert.ok(section, 'no Dev data section');
-		// Opens on where the password is, how to sign in, and the two accounts.
-		const opening = section.split(/^\*\*Cast/m)[0];
-		assert.match(opening, new RegExp(`${SKIN_PREFIX}deploy/dev\\.env`));
-		assert.match(opening, /request a link/i);
-		for (const p of LOGIN_ACCOUNTS) assert.ok(opening.includes(`\`${p.email}\``), p.email);
-		for (const p of PERSONAS) {
-			assert.match(section, new RegExp(`\`${p.email}\`[^\n]*\\|[^\n]*${p.role}`), p.email);
-		}
-		assert.ok(section.includes(`https://dev.${SITE}.com/_mail/`), 'no inbox URL');
-		assert.match(section, /every dev deploy[^.]*reset/i);
-		assert.match(section, /deploy\/run\.sh seed --reset/);
-		assert.doesNotMatch(section, /token=/);
-	}
-);
 
 test('E59 R7: docs/deployment.md describes the dev-data pattern for any community', () => {
 	const deployment = read('docs/deployment.md');

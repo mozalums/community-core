@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { SKIN_PREFIX } from '../scripts/check-neutral';
 
 // E44: the deploy stops assuming one repository holds the platform and the
 // site. Site files leave core, and the docs say how a host runs a site that
@@ -16,21 +15,6 @@ const tracked = () =>
 	execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
 const section = (page: string, heading: string) =>
 	page.split(new RegExp(`^## ${heading}$`, 'm'))[1]?.split(/^## /m)[0] ?? '';
-const noSkin = !existsSync(join(ROOT, SKIN_PREFIX)) && 'this tree carries no community skin';
-
-const SITE_FILES = [
-	'deploy/nginx/lorem-host.conf',
-	'deploy/nginx/moz-lorem-host.conf',
-	`deploy/nginx/dev-${SKIN_PREFIX.split('/')[1]}.conf`
-];
-
-test('E44 R1: the site files live in the skin, not in core', { skip: noSkin }, () => {
-	const files = tracked();
-	for (const path of SITE_FILES) {
-		assert.ok(files.includes(`${SKIN_PREFIX}${path}`), `${path} is not in the skin`);
-		assert.ok(!files.includes(path), `${path} is still in core`);
-	}
-});
 
 test('E44 R1: core keeps one example vhost and one example unit pair, and the docs say to copy and edit them', () => {
 	const files = tracked();

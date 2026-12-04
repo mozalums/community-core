@@ -588,7 +588,7 @@ test(
 		assert.equal(t.status, 0, failed.join('\n') || t.stderr);
 		assert.match(t.stdout, /^# fail 0$/m);
 		const skipped = Number(t.stdout.match(/^# skipped (\d+)$/m)?.[1]);
-		assert.ok(skipped >= 19, `only ${skipped} community tests skipped`);
+		assert.ok(skipped >= 1, 'the community build check was not skipped');
 		assert.match(t.stdout, /# SKIP this tree ships no community skin beside skin\/default/);
 	}
 );

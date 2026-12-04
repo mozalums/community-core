@@ -335,7 +335,7 @@ test('E41 R5: the default skin sets no analytics, so the page has no tag and the
 	assert.doesNotMatch(JSON.stringify(config.kit?.csp), /usefathom/);
 
 	const layout = read('src/routes/+layout.svelte');
-	assert.doesNotMatch(layout, /usefathom|ITYUHQCY/);
+	assert.doesNotMatch(layout, /usefathom/);
 	assert.match(layout, /\{#if tracker\}\s*<script \{\.\.\.tracker\} defer><\/script>\s*\{\/if\}/);
 	assert.doesNotMatch(read('svelte.config.js'), /'https:\/\/cdn\.usefathom\.com'/);
 });

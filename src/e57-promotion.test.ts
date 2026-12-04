@@ -16,7 +16,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { after, test } from 'node:test';
 import { parse } from 'yaml';
-import { SKIN_PREFIX } from '../scripts/check-neutral';
 
 // E57: a pull request deploys nowhere, a merge to main deploys dev, and
 // production deploys only a commit a maintainer promotes after dev runs it.
@@ -28,7 +27,6 @@ const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
 const WORKFLOW = 'skin-repository/.github/workflows/ci.yml';
 const noStarter =
 	!existsSync(join(ROOT, WORKFLOW)) && 'this tree carries no skin-repository starter files';
-const noSkin = !existsSync(join(ROOT, SKIN_PREFIX)) && 'this tree carries no community skin';
 
 type Step = {
 	name?: string;
@@ -634,13 +632,6 @@ test(
 		assert.equal(r.status, 1, r.out);
 	}
 );
-
-test("E57 R6: the community skin declares core's organization repository", { skip: noSkin }, () => {
-	assert.equal(
-		readFileSync(join(ROOT, SKIN_PREFIX, 'deploy/core-url'), 'utf8'),
-		`https://github.com/${SKIN_PREFIX.split('/')[1]}/community-core.git\n`
-	);
-});
 
 // ---------------------------------------------------------------------------
 // Triggers

@@ -127,11 +127,10 @@ jobs:
           node --import tsx --import ./src/lib/skin/register-node.ts
           --experimental-test-module-mocks --test --test-timeout=300000 --test-name-pattern='\[build\]'
           src/e46-org-repos.test.ts src/lib/skin/skin.test.ts scripts/e44-review-skin-config.test.mjs
-      # Their subjects, the starter files and the community runbook, leave core in
-      # the split, so an exported core has nothing for them to read.
+      # Its subject, the starter files, leaves core in the split, so an exported
+      # core has nothing for it to read.
       - run: >-
-          if [ -d skin-repository ]; then node --test scripts/e45-review-contract.test.mjs
-          scripts/e45-review-recovery.test.mjs scripts/e45-review-runtime-config.test.mjs
+          if [ -d skin-repository ]; then node --test
           scripts/e45-review-external-dependency-path.test.mjs; fi
 
   deploy:

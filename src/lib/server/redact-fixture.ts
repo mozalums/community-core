@@ -15,7 +15,7 @@ export const DENIED_FIXTURE: Record<string, string> = {
 	'ACCESS-TOKEN': ['YWNjZXNzLXRva2Vu', 'LWZpeHR1cmUtdmFs', 'dWUtMDAx'].join(''),
 	MAILGUN_PRIVATE: ['ke', 'y-1a2b3c4d5e6f7a8b', '9c0d1e2f3a4b5c6d'].join(''),
 	apiKey: ['ke', 'y-9f8e7d6c5b4a3928', '1706f5e4d3c2b1a0'].join(''),
-	SMTP_PASSWORD: 'sQ7-mailcow-submission-9xTb',
+	SMTP_PASSWORD: 'sQ7-smtp-submission-9xTb',
 	// Spelled in parts so scripts/check-neutral.ts, which refuses the name anywhere
 	// but the redaction deny-list, does not count this file.
 	[['GOOGLE', 'SA', 'PRIVATE', 'KEY'].join('_')]: '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\n-----END PRIVATE KEY-----',

@@ -58,7 +58,7 @@ test('every denied key is masked and every non-denied key survives', () => {
 test('the SMTP submission password is masked under either spelling', () => {
 	// E04 traded an API key for a password. Same finding, different key name: a
 	// send failure is exactly the moment someone logs the config that produced it.
-	const PASSWORD = 'sQ7-mailcow-submission-9xTb';
+	const PASSWORD = 'sQ7-smtp-submission-9xTb';
 	const out = capture(() =>
 		log.error('mail.send-failed', {
 			SMTP_PASSWORD: PASSWORD,

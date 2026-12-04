@@ -7,7 +7,7 @@
 // mode of a bad mail cutover is that nobody can sign in, and editing code is a
 // poor thing to be doing at that moment: MAIL_TRANSPORT=mailgun in the secrets
 // file plus a container restart is the rollback. The Mailgun branch — and the
-// mailgun.js / form-data dependencies with it — comes out once the mailcow path
+// mailgun.js / form-data dependencies with it — comes out once the SMTP path
 // has carried a release without one.
 
 import crypto from 'node:crypto';
@@ -36,7 +36,7 @@ export type MailMessage = {
 export type MailTransport = 'smtp' | 'mailgun';
 
 /**
- * `smtp` is the default, so an unset variable takes the mailcow path rather
+ * `smtp` is the default, so an unset variable takes the SMTP path rather
  * than a retired one. An unrecognised value throws instead of falling back:
  * a typo here would silently send a release's mail over the wrong provider
  * from the wrong domain.
@@ -62,9 +62,9 @@ export function mailConfigured(): boolean {
 		: Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASSWORD);
 }
 
-// The envelope and header sender. mailcow hosts this domain, so the address a
-// recipient sees is the domain that signed the message — which is the whole
-// point of moving off a sending domain shared with another project.
+// The envelope and header sender. The deployment's own mail server signs for
+// this domain, so the address a recipient sees is the domain that signed the
+// message, never a sending domain shared with another project.
 function smtpFrom(): string {
 	return env.MAIL_FROM?.trim() || `no-reply@${APP_APEX_DOMAIN}`;
 }
@@ -139,7 +139,8 @@ async function sendViaMailgun(msg: MailMessage): Promise<void> {
 		'o:tag': msg.tag,
 		// Load-bearing on this transport alone: Mailgun rewrites links for click
 		// tracking, and a rewritten magic link is a token the confirm hop never
-		// sees. mailcow rewrites nothing, so the SMTP path carries no equivalent.
+		// sees. An SMTP server relays the body as given, so that path carries no
+		// equivalent.
 		...(TOKEN_TAGS.has(msg.tag)
 			? { 'o:tracking': 'no' as const, 'o:tracking-clicks': 'no' as const }
 			: {})

@@ -1622,20 +1622,28 @@ check_backup_timer() {
 	# A timer counts only when the service it triggers starts this checkout's
 	# backup.sh. Read with bash builtins alone, because systemctl is the only
 	# command the check can count on finding.
-	local want="${CORE_ROOT:-}/deploy/backup.sh" units unit _ svc others=()
-	units=$(systemctl list-unit-files --type=timer --no-legend '*-backup.timer' 2>/dev/null) || units=''
-	while read -r unit _; do
-		[[ -n $unit ]] || continue
-		systemctl is-enabled --quiet "$unit" 2>/dev/null || continue
-		systemctl is-active --quiet "$unit" 2>/dev/null || continue
-		for svc in $(systemctl show -p Triggers --value "$unit" 2>/dev/null); do
-			if [[ -n ${CORE_ROOT:-} && $(systemctl show -p ExecStart --value "$svc" 2>/dev/null) == *"path=$want ;"* ]]; then
-				say "  backups: $unit runs $want"
-				return 0
-			fi
-		done
-		others+=("$unit")
-	done <<<"$units"
+	local want="${CORE_ROOT:-}/deploy/backup.sh" units unit _ svc others=() scope
+	# In the rootless layout the timer is the account's own user unit, which
+	# the system manager does not list.
+	local scopes=(system)
+	[[ ${DOCKER_MODE:-rootless} == rootless ]] && scopes+=(user)
+	for scope in "${scopes[@]}"; do
+		local sc=(systemctl)
+		[[ $scope == user ]] && sc+=(--user)
+		units=$("${sc[@]}" list-unit-files --type=timer --no-legend '*-backup.timer' 2>/dev/null) || units=''
+		while read -r unit _; do
+			[[ -n $unit ]] || continue
+			"${sc[@]}" is-enabled --quiet "$unit" 2>/dev/null || continue
+			"${sc[@]}" is-active --quiet "$unit" 2>/dev/null || continue
+			for svc in $("${sc[@]}" show -p Triggers --value "$unit" 2>/dev/null); do
+				if [[ -n ${CORE_ROOT:-} && $("${sc[@]}" show -p ExecStart --value "$svc" 2>/dev/null) == *"path=$want ;"* ]]; then
+					say "  backups: $unit ($scope) runs $want"
+					return 0
+				fi
+			done
+			others+=("$unit")
+		done <<<"$units"
+	done
 	if [[ -n ${others[*]:-} ]]; then
 		warn "Backup coverage for this deployment cannot be confirmed. Enabled: ${others[*]},"
 		warn "  but no enabled timer starts $want."

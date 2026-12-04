@@ -61,6 +61,7 @@ setup() {
 	cat >"$T/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 [[ $1 == compose && $2 == version ]] && exit 0
+[[ $1 == info ]] && { echo "${FAKE_SECURITY-name=seccomp,profile=builtin name=rootless}"; exit 0; }
 for arg; do
 	case $arg in DUMP_NAME=*) name=${arg#*=} ;; esac
 done
@@ -107,7 +108,8 @@ run() {
 	env BACKUP_PROBE_DEADLINE=3 BACKUP_LIST_DEADLINE=3 BACKUP_DELETE_DEADLINE=3 \
 		BACKUP_UPLOAD_DEADLINE=3 BACKUP_HEARTBEAT_DEADLINE=3 \
 		PATH="$T/bin:$PATH" PINGS="$T/pings" LOREM_SECRETS_DIR="$T/secrets" \
-		LOREM_BACKUP_DIR="$T/staging" LOREM_BACKUP_LOCK="$T/lock" "$@"
+		LOREM_BACKUP_DIR="$T/staging" LOREM_BACKUP_LOCK="$T/lock" \
+		LOREM_DOCKER_MODE="${LAYOUT:-sudo}" "$@"
 }
 
 backup() { run timeout "${LIMIT:-120}" bash "$T/deploy/backup.sh" "$@" >"$T/out" 2>&1; }
@@ -232,9 +234,79 @@ result "5: missing timer: warns that nothing is backed up" \
 out=$(timer_case absent)
 result "5: no systemctl: warns rather than staying silent" \
 	"$(yes_if test "${out/warning/}" != "$out")" ""
+# The rootless layout's timer is the account's user unit; the system manager
+# lists nothing, and only `systemctl --user` sees it.
+cat >"$T/bin/systemctl" <<STUB
+#!$BASH
+user=0; [[ \$1 == --user ]] && { user=1; shift; }
+((user)) || exit 0
+[[ \$1 == list-unit-files ]] && { echo "community-backup.timer enabled enabled"; exit 0; }
+[[ \$1 == show && \$3 == Triggers ]] && { echo community-backup.service; exit 0; }
+[[ \$1 == show && \$3 == ExecStart ]] && { echo "{ path=$T/checkout/deploy/backup.sh ; argv[]=$T/checkout/deploy/backup.sh --quiet ; }"; exit 0; }
+exit 0
+STUB
+chmod +x "$T/bin/systemctl"
+user_case() {
+	env PATH="$T/bin" CORE_ROOT="$T/checkout" DOCKER_MODE="$1" "$BASH" -c "
+		say() { printf '%s\n' \"\$*\" >&2; }
+		warn() { printf 'warning: %s\n' \"\$*\" >&2; }
+		$timer_fn
+		check_backup_timer" 2>&1
+}
+out=$(user_case rootless)
+result "5: rootless: the account's user timer counts" \
+	"$(yes_if test "${out/warning/}" = "$out" -a "${out/(user)/}" != "$out")" ""
+out=$(user_case sudo)
+result "5: sudo layout: a user timer is not looked for" \
+	"$(yes_if test "${out/warning/}" != "$out")" ""
 calls=$(awk '/^# -+ main -+$/{m=1} m && /^[[:space:]]*check_backup_timer$/{n++} END{print n+0}' "$DEPLOY_SH")
 result "5: deploy.sh calls it on the dry-run and the deployed path" \
 	"$(yes_if test "$calls" = 2)" "calls=$calls"
+
+# --- 6: the rootless layout ------------------------------------------------
+
+# The account's own daemon, found the way deploy.sh finds it: a socket in its
+# runtime directory, and a daemon that reports itself rootless.
+rootless_setup() {
+	setup
+	mkdir -p "$T/run"
+	python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$T/run/docker.sock"
+	chown -R nobody: "$T"
+	chmod 755 "$T"
+	chmod 700 "$T/run"
+}
+as_nobody() {
+	run env XDG_RUNTIME_DIR="$T/run" LOREM_BACKUP_LOCK= setpriv --reuid=nobody --regid=nogroup --clear-groups \
+		timeout "${LIMIT:-120}" bash "$T/deploy/backup.sh" "$@" >"$T/out" 2>&1
+}
+
+rootless_setup
+LAYOUT=rootless backup --quiet
+rc=$?
+result "6: rootless refuses root" "$(yes_if grep -q 'as root in the rootless layout' "$T/out")" "rc=$rc"
+
+rootless_setup
+LAYOUT=rootless as_nobody --quiet
+rc=$?
+result "6: rootless runs as the account and uploads" \
+	"$(yes_if test "$rc" = 0 -a -n "$(find "$T/remote" -name '*.dump.age' 2>/dev/null)")" "rc=$rc $(tail -1 "$T/out")"
+result "6: rootless keeps its lock in the runtime directory" \
+	"$(yes_if test -e "$T/run/lorem-host-backup.lock")" ""
+result "6: rootless leaves the runtime directory's mode alone" \
+	"$(yes_if test "$(stat -c %a "$T/run")" = 700)" "mode=$(stat -c %a "$T/run")"
+
+rootless_setup
+FAKE_SECURITY='name=seccomp,profile=builtin' LAYOUT=rootless as_nobody --quiet
+rc=$?
+result "6: rootless refuses a daemon that is not rootless" \
+	"$(yes_if grep -q 'is not rootless' "$T/out")" "rc=$rc"
+
+rootless_setup
+rm "$T/run/docker.sock"
+LAYOUT=rootless as_nobody --quiet
+rc=$?
+result "6: rootless refuses when the account's daemon is not running" \
+	"$(yes_if grep -q 'No rootless docker socket' "$T/out")" "rc=$rc"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]

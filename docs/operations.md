@@ -30,20 +30,20 @@ Sessions under the old address are not deleted, since the script reaches only Po
 
 ## Backups
 
-`postgres-data` is dumped off the box once a day, encrypted to a key the host cannot read. `redis-data` is not, and does not need to be: the last two subsections say why, and what the schedule still leaves exposed. The example destination is a Backblaze B2 bucket named `example-backups`; any `rclone` remote works.
+`postgres-data` is dumped off the box once a day, encrypted to a key the host cannot read. `redis-data` is not, and does not need to be: the last two subsections say why, and what the schedule still leaves exposed. The destination is any `rclone` remote that meets the requirements under **Where it goes**; the commands below write it as `remote:example-backups/postgres`.
 
 ```
 what      pg_dump -Fc of the whole database, member_avatar.bytes included
 when      daily, 03:15 UTC + up to 15 min of jitter
 how       docker compose --profile backup run --rm backup, from a systemd timer
-where     an rclone remote, a Backblaze B2 bucket here
+where     an rclone remote off this host
 crypto    age, to a recipient whose identity is deliberately NOT on this host
 keep      30 days
 alert     a dead-man's switch, pinged only once this run's dump is confirmed
 ceiling   about 31 minutes waiting on a dead destination, 47 in any run
 ```
 
-**What a dead destination costs a run.** Every `rclone` call, and the heartbeat's `curl`, runs under an elapsed deadline enforced by `timeout`, which kills it, so a destination that never answers cannot hold the timer until `TimeoutStartSec=3600`. The `rclone` flags (`--contimeout`, `--timeout`, `--retries`) alone do not do this: `--timeout` is idle time, and a backend's retry pacer sleeps outside network I/O, so B2 answering `503` with `Retry-After: 600` waits ten minutes with no idle timer running. `curl` has the same gap: `-m` bounds one attempt, and a monitor answering `503` with `Retry-After: 7200` overrides `--retry-delay` and sleeps two hours between attempts. The deadlines, each with 5 seconds' grace for the kill:
+**What a dead destination costs a run.** Every `rclone` call, and the heartbeat's `curl`, runs under an elapsed deadline enforced by `timeout`, which kills it, so a destination that never answers cannot hold the timer until `TimeoutStartSec=3600`. The `rclone` flags (`--contimeout`, `--timeout`, `--retries`) alone do not do this: `--timeout` is idle time, and a backend's retry pacer sleeps outside network I/O, so a B2 remote answering `503` with `Retry-After: 600` waits ten minutes with no idle timer running. `curl` has the same gap: `-m` bounds one attempt, and a monitor answering `503` with `Retry-After: 7200` overrides `--retry-delay` and sleeps two hours between attempts. The deadlines, each with 5 seconds' grace for the kill:
 
 ```
 probe, before pg_dump      20 s    the dump is taken whatever it says
@@ -68,19 +68,29 @@ A destination that is dead from the start costs a run at most about 31 minutes: 
 
 ### Where it goes, and what happens when it cannot get there
 
-A Backblaze B2 bucket, reached with `rclone` under an application key scoped to that one bucket, stored in `$LOREM_SECRETS_DIR/rclone.conf` as `root:root 0600`. That key can write and delete inside the bucket and can do nothing else on the account.
+Any destination `rclone` can reach, provided it meets four requirements:
+
+- **Off the host.** Another machine, another disk, another failure domain.
+- **An `rclone` remote**, defined in `$LOREM_SECRETS_DIR/rclone.conf` as `root:root 0600`, and named in `BACKUP_RCLONE_REMOTE` as `<remote>:<prefix>`.
+- **A credential scoped to that prefix** that can write, list and delete inside it and do nothing else. Deleting is how the retention prune works; anything wider is access a stolen config file would hand over.
+- **Listing works.** The absence check (`--check`), the size confirmation after each upload and the retention prune all read a listing of the prefix, so a write-only destination uploads and then fails every run.
+
+Two that meet them:
+
+- **An object store**, such as a Backblaze B2 bucket reached under an application key restricted to that one bucket.
+- **SFTP to a machine you run**, such as a NAS, reached as an account that can write only its backup directory, with the host's key pinned in the remote's `known_hosts_file`.
 
 Off the box is the requirement, not a nicety. A dump written to the same disk as the volume it protects survives a bad migration and survives nothing else — not a lost disk, not a host that stops booting, not the server going away.
 
-When the destination is unreachable the run still takes a dump, encrypts it, and leaves it in `/var/backups/lorem-host`, then exits non-zero **without** pinging the heartbeat. The next run uploads the older queued dumps oldest-first after taking that day's dump, then its own, and each file is deleted locally only once the remote reports it at the same byte count. The older ones stop at the first that fails and stay queued, but this run's own dump is attempted regardless, so one old file the remote rejects for its own reasons (a name conflict, an object over the remaining quota) cannot stop every later dump from leaving the host. So the staging directory is a retry queue rather than a second copy: a dump that reached B2 is gone from this host within seconds, and one that did not is still here to try again.
+When the destination is unreachable the run still takes a dump, encrypts it, and leaves it in `/var/backups/lorem-host`, then exits non-zero **without** pinging the heartbeat. The next run uploads the older queued dumps oldest-first after taking that day's dump, then its own, and each file is deleted locally only once the remote reports it at the same byte count. The older ones stop at the first that fails and stay queued, but this run's own dump is attempted regardless, so one old file the remote rejects for its own reasons (a name conflict, an object over the remaining quota) cannot stop every later dump from leaving the host. So the staging directory is a retry queue rather than a second copy: a dump that reached the remote is gone from this host within seconds, and one that did not is still here to try again.
 
 A file in that queue is uploaded only if it is non-empty. The script cannot write an empty one itself (`take_dump` and `encrypt` both refuse an empty output before it is queued), so one found there was put by someone or something else; it is left in place with a warning rather than confirmed at `0 == 0` and deleted.
 
-The retention prune refuses to run when nothing on the remote is recent. A run that could not upload is therefore never the run that deletes the history. It deletes only `*.age` objects, the same filter the absence check counts, so an operator's note or a second stream sharing the prefix is outside its reach even though the application key could delete it.
+The retention prune refuses to run when nothing on the remote is recent. A run that could not upload is therefore never the run that deletes the history. It deletes only `*.age` objects, the same filter the absence check counts, so an operator's note or a second stream sharing the prefix is outside its reach even though the credential could delete it.
 
-### Encrypted, because B2 is a third party
+### Encrypted, because the destination is not trusted
 
-Say it plainly: the destination is not trusted. A dump of this database on somebody else's storage is the member directory on somebody else's storage, private fields and all. Every object is `age`-encrypted before it leaves, to recipients listed in `BACKUP_AGE_RECIPIENTS`.
+Say it plainly: the destination is not trusted, whoever runs it. A dump of this database on somebody else's storage is the member directory on somebody else's storage, private fields and all, and a machine you run is one more machine someone can take. Every object is `age`-encrypted before it leaves, to recipients listed in `BACKUP_AGE_RECIPIENTS`.
 
 **The identity that decrypts them is not on the host being backed up, and must not be.** The host holds public recipients only. Somebody who takes root there can read the live database anyway, so putting the identity beside it would hand them the entire archive as well for no gain. The price is real and worth stating: a restore is a two-machine operation, and losing every copy of the identity loses every backup. Encrypt to **two** recipients — the operator's working identity and an escrow copy kept somewhere neither the box nor the laptop can reach.
 
@@ -96,14 +106,17 @@ Nothing on the box can prove the ciphertext is readable, because nothing on the 
 sudo apt-get install -y age rclone
 ```
 
-**2. The rclone remote**, written as root so the deploying user never holds the bucket key:
+**2. The rclone remote**, written as root so the deploying user never holds the destination's credential:
 
 ```bash
 sudo -E rclone config --config /data/secrets/lorem-host/rclone.conf
-# n) new remote -> name: b2 -> storage: b2 -> account/key from a bucket-scoped
-#    application key
+# n) new remote -> name: remote -> storage: the backend your destination speaks
+#    (b2, s3, sftp, ...) -> the credential scoped to the backup prefix
 sudo chmod 600 /data/secrets/lorem-host/rclone.conf
 ```
+
+For a B2 bucket, the storage is `b2` and the account and key come from an application key restricted to that bucket.
+For SFTP to a NAS, the storage is `sftp`, with the host, the backup account, its key file under `/data/secrets/lorem-host/` and `known_hosts_file` pointing at a file holding the NAS's host key.
 
 **3. The recipient.** On a workstation, never on the box:
 
@@ -120,7 +133,7 @@ sudo -e /data/secrets/lorem-host/backup.env
 ```
 
 ```dotenv
-BACKUP_RCLONE_REMOTE='b2:example-backups/postgres'
+BACKUP_RCLONE_REMOTE='remote:example-backups/postgres'
 BACKUP_AGE_RECIPIENTS='age1operator... age1escrow...'
 BACKUP_HEARTBEAT_URL='https://hc-ping.com/<uuid>'
 RCLONE_CONFIG='/data/secrets/lorem-host/rclone.conf'
@@ -150,6 +163,8 @@ sudo systemctl start community-backup.service
 sudo deploy/backup.sh --list       # the object should be there
 sudo deploy/backup.sh --check      # exits 0 while a dump is newer than 26h
 ```
+
+**In the rootless layout** every step above runs as the account that owns the deployment, with no `sudo`, and its paths are that account's: `rclone.conf` and `backup.env` go in its `LOREM_SECRETS_DIR`, owned by the account, mode `0600`, and the staging directory is its `LOREM_BACKUP_DIR`. `deploy/backup.sh` uses the account's own daemon, the way `deploy/deploy.sh` does, refuses to run as root, and keeps its lock in the account's runtime directory unless `LOREM_BACKUP_LOCK` names another. The timer is a user unit: `deploy/systemd/example-backup-user.service` with the same `example-backup.timer`, both copied into `~/.config/systemd/user/` under one name and enabled with `systemctl --user enable --now`. The account needs lingering, which [rootless accounts](deployment.md#rootless-accounts) already sets up for its daemon, or the timer stops with its last session. `deploy/deploy.sh` looks for the timer among the account's user units as well as the system's.
 
 ### Images, and what a teardown keeps
 
@@ -196,7 +211,7 @@ The rebuild after that is the pnpm install, so reclaim the cache when disk is th
 
 ### Alerting on absence, not on failure
 
-The interesting condition is "no successful dump in longer than the interval", because that one condition covers a timer nobody enabled, a job that started failing, an application key that expired and a bucket that filled up. A job that reports only its own errors cannot report never having started, so the alarm lives off this host.
+The interesting condition is "no successful dump in longer than the interval", because that one condition covers a timer nobody enabled, a job that started failing, a credential that expired and a destination that filled up. A job that reports only its own errors cannot report never having started, so the alarm lives off this host.
 
 `deploy/backup.sh` pings `BACKUP_HEARTBEAT_URL` as its last act, and reaches it only after `rclone` has confirmed **this run's own dump** present at the byte count it was written with. So the monitor watches today's dump, not the queue: a run that ships a dump left over from an earlier outage but not its own exits `5` without pinging. The monitor is configured to expect that ping daily and to alert when it does not arrive. Anything that stops the pipeline anywhere stops the ping.
 
@@ -232,7 +247,7 @@ everything except avatars      ~21,900     the other seven tables, all of them
 
 The dump does not shrink the largest thing in it: JPEG and PNG payloads are already compressed, and the custom format's escaping costs about 14% on top. Plan on that multiplier, not on a compression ratio.
 
-So the trajectory is set by avatars alone. At the observed shape — most members on a Gravatar around 120 KB, a minority uploading — 500 members lands near 70 MB a dump and about 2 GB across a 30-day window. The pessimal case is every member uploading at the 2 MB cap: 500 members is then 1.1 GB a dump and 34 GB retained. Both fit a B2 bucket without thought; what does not fit without notice is the upload window on this host's uplink, which is the thing to re-measure if `member_avatar` ever passes a few hundred megabytes.
+So the trajectory is set by avatars alone. At the observed shape — most members on a Gravatar around 120 KB, a minority uploading — 500 members lands near 70 MB a dump and about 2 GB across a 30-day window. The pessimal case is every member uploading at the 2 MB cap: 500 members is then 1.1 GB a dump and 34 GB retained. Both fit an object store or a NAS share without thought; what does not fit without notice is the upload window on this host's uplink, which is the thing to re-measure if `member_avatar` ever passes a few hundred megabytes.
 
 ### Restoring
 
@@ -241,8 +256,8 @@ The identity lives on a workstation, so a restore starts there. Steps 1 to 3 cha
 **1. Fetch and decrypt, on the workstation:**
 
 ```bash
-rclone lsl b2:example-backups/postgres
-rclone copy b2:example-backups/postgres/lorem-host-20260818T031500Z.dump.age .
+rclone lsl remote:example-backups/postgres
+rclone copy remote:example-backups/postgres/lorem-host-20260818T031500Z.dump.age .
 age -d -i ~/.age/lorem-host-backup.txt \
     -o lorem-host-20260818T031500Z.dump \
     lorem-host-20260818T031500Z.dump.age
@@ -348,7 +363,7 @@ A schedule and a retention window are not continuous protection, and an operator
 
 - **Up to 24 hours of writes**, between the last dump and the loss. In this application that is member profile edits, avatar uploads, stars, group-admin grants and any landing, manifesto or code-of-conduct edit made since 03:15 UTC. Point-in-time recovery would close it, and needs WAL archiving and a destination that can hold a continuous stream, which is a larger change than this one.
 - **Plus however long the loss goes unnoticed.** The absence alert fires within 26 hours of backups stopping; nothing here detects data loss itself.
-- **The identity, not the dumps, is now the single point of failure.** Every object on B2 is unreadable without it. Two recipients and an escrow copy are the mitigation, and the quarterly drill is what proves the mitigation works.
+- **The identity, not the dumps, is now the single point of failure.** Every object on the remote is unreadable without it. Two recipients and an escrow copy are the mitigation, and the quarterly drill is what proves the mitigation works.
 - **`redis-data`**, deliberately, as above.
 - **A dump that has never been restored is a hypothesis.** The procedure above was exercised end to end when it was written; it goes stale the same way anything else does.
 

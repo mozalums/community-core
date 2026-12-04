@@ -91,6 +91,7 @@ BACKUP_HEARTBEAT_OPTIONAL=true
         secrets.chmod(0o600)
         self.env = dict(os.environ, BACKUP_PROBE_DEADLINE='3', BACKUP_LIST_DEADLINE='3',
                         BACKUP_UPLOAD_DEADLINE='3', BACKUP_HEARTBEAT_DEADLINE='3', PATH=f'{self.root}/bin:' + os.environ['PATH'],
+                        LOREM_DOCKER_MODE='sudo',
                         LOREM_SECRETS_DIR=str(self.root / 'secrets'),
                         LOREM_BACKUP_DIR=str(self.root / 'staging'),
                         LOREM_BACKUP_LOCK=str(self.root / 'lock'))

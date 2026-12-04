@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { SKIN_PREFIX } from '../scripts/check-neutral';
 
 // E44: the deploy stops assuming one repository holds the platform and the
 // site. Site files leave core, and the docs say how a host runs a site that
@@ -16,31 +15,23 @@ const tracked = () =>
 	execFileSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
 const section = (page: string, heading: string) =>
 	page.split(new RegExp(`^## ${heading}$`, 'm'))[1]?.split(/^## /m)[0] ?? '';
-const noSkin = !existsSync(join(ROOT, SKIN_PREFIX)) && 'this tree carries no community skin';
-
-const SITE_FILES = [
-	'deploy/nginx/lorem-host.conf',
-	'deploy/nginx/moz-lorem-host.conf',
-	`deploy/nginx/dev-${SKIN_PREFIX.split('/')[1]}.conf`
-];
-
-test('E44 R1: the site files live in the skin, not in core', { skip: noSkin }, () => {
-	const files = tracked();
-	for (const path of SITE_FILES) {
-		assert.ok(files.includes(`${SKIN_PREFIX}${path}`), `${path} is not in the skin`);
-		assert.ok(!files.includes(path), `${path} is still in core`);
-	}
-});
 
 test('E44 R1: core keeps one example vhost and one example unit pair, and the docs say to copy and edit them', () => {
 	const files = tracked();
 	const coreDeploy = files.filter((p) => /^deploy\/(nginx|systemd)\//.test(p)).sort();
 	assert.deepEqual(coreDeploy, [
 		'deploy/nginx/example.conf',
+		'deploy/systemd/example-backup-user.service',
 		'deploy/systemd/example-backup.service',
 		'deploy/systemd/example-backup.timer'
 	]);
 	assert.match(read('deploy/nginx/example.conf'), /server_name www\.example\.org;/);
+	// The rootless variant runs under the account's user manager, so it names no
+	// User= and installs with systemctl --user.
+	const user = read('deploy/systemd/example-backup-user.service');
+	assert.doesNotMatch(user, /^User=/m);
+	assert.match(user, /^ExecStart=\/srv\/community\/www\/core\/deploy\/backup\.sh --quiet$/m);
+	assert.match(user, /systemctl --user enable --now community-backup\.timer/);
 	const service = read('deploy/systemd/example-backup.service');
 	assert.match(service, /^WorkingDirectory=\/srv\/community\/www$/m);
 	assert.match(service, /^ExecStart=\/srv\/community\/www\/deploy\/backup\.sh --quiet$/m);

@@ -164,6 +164,8 @@ sudo deploy/backup.sh --list       # the object should be there
 sudo deploy/backup.sh --check      # exits 0 while a dump is newer than 26h
 ```
 
+**In the rootless layout** every step above runs as the account that owns the deployment, with no `sudo`, and its paths are that account's: `rclone.conf` and `backup.env` go in its `LOREM_SECRETS_DIR`, owned by the account, mode `0600`, and the staging directory is its `LOREM_BACKUP_DIR`. `deploy/backup.sh` uses the account's own daemon, the way `deploy/deploy.sh` does, refuses to run as root, and keeps its lock in the account's runtime directory unless `LOREM_BACKUP_LOCK` names another. The timer is a user unit: `deploy/systemd/example-backup-user.service` with the same `example-backup.timer`, both copied into `~/.config/systemd/user/` under one name and enabled with `systemctl --user enable --now`. The account needs lingering, which [rootless accounts](deployment.md#rootless-accounts) already sets up for its daemon, or the timer stops with its last session. `deploy/deploy.sh` looks for the timer among the account's user units as well as the system's.
+
 ### Images, and what a teardown keeps
 
 Three images carry every part of this, and two of them are already in the tree's orbit for other reasons:

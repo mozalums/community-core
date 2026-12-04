@@ -56,7 +56,18 @@ readonly SECRETS_FILE=${LOREM_SECRETS_DIR:-/data/secrets/lorem-host}/backup.env
 # but production. docker-compose.yml reads the same variable for the bind
 # mount, so the container and this script cannot disagree about the path.
 readonly STAGING="${LOREM_BACKUP_DIR:-/var/backups/lorem-host}"
-readonly LOCK_FILE=${LOREM_BACKUP_LOCK:-/var/lock/lorem-host-backup.lock}
+# Same variable and default as deploy/deploy.sh. rootless runs as the account
+# that owns the deployment, against its own daemon; sudo is root against the
+# host's daemon. docs/deployment.md, "Rootless accounts".
+readonly DOCKER_MODE=${LOREM_DOCKER_MODE:-rootless}
+readonly RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$EUID}
+# The rootless default sits in the account's runtime directory, the one place
+# under /run it can write; /var/lock is root's.
+if [[ $DOCKER_MODE == rootless ]]; then
+	readonly LOCK_FILE=${LOREM_BACKUP_LOCK:-$RUNTIME_DIR/lorem-host-backup.lock}
+else
+	readonly LOCK_FILE=${LOREM_BACKUP_LOCK:-/var/lock/lorem-host-backup.lock}
+fi
 
 # What the remote holds that is ours. The absence check and the retention prune
 # both read it, so what counts as "a recent dump" and what is eligible for
@@ -160,10 +171,25 @@ readonly MODE QUIET
 # --- preconditions ----------------------------------------------------------
 
 preflight() {
-	[[ $EUID -eq 0 ]] || die "$E_PRECONDITION" \
-		"Must run as root." \
-		"The secrets file is root:root 0600, the staging directory is 0700, and" \
-		"the docker socket is root's on a shared host. Use: sudo $0"
+	case $DOCKER_MODE in
+		sudo)
+			[[ $EUID -eq 0 ]] || die "$E_PRECONDITION" \
+				"Must run as root in the sudo layout (LOREM_DOCKER_MODE=sudo)." \
+				"The secrets file is root:root 0600, the staging directory is 0700, and" \
+				"the docker socket is root's. Use: sudo $0"
+			;;
+		rootless)
+			# Root here would dump through whichever daemon root reaches, and
+			# leave root-owned dumps in a directory the account must manage.
+			[[ $EUID -ne 0 ]] || die "$E_PRECONDITION" \
+				"Running as root in the rootless layout." \
+				"Run this as the account that owns the deployment, from its systemd" \
+				"user timer, or set LOREM_DOCKER_MODE=sudo for the root daemon."
+			;;
+		*)
+			die "$E_CONFIG" "LOREM_DOCKER_MODE is '$DOCKER_MODE'; expected rootless or sudo."
+			;;
+	esac
 
 	local missing=() tool
 	for tool in docker age rclone curl timeout; do
@@ -173,6 +199,8 @@ preflight() {
 		"Missing on this host: ${missing[*]}" \
 		"apt-get install -y age rclone curl coreutils   # docker is already here"
 
+	[[ $DOCKER_MODE == rootless ]] && resolve_rootless_daemon
+
 	docker compose version >/dev/null 2>&1 ||
 		die "$E_PRECONDITION" "docker compose (v2) is not available."
 
@@ -180,7 +208,34 @@ preflight() {
 	# a shared host's other tenants have no business reading the member
 	# directory during that window.
 	install -d -m 700 "$STAGING"
-	install -d -m 755 "$(dirname "$LOCK_FILE")"
+	# Never in rootless: its lock directory is the runtime directory, which is
+	# 0700 and must stay so.
+	[[ $DOCKER_MODE == rootless ]] || install -d -m 755 "$(dirname "$LOCK_FILE")"
+}
+
+# The account's own daemon, as deploy/deploy.sh finds it. A DOCKER_HOST naming
+# the root daemon's socket would pass a socket test alone, so the daemon must
+# also report itself rootless.
+resolve_rootless_daemon() {
+	local socket
+	if [[ -n ${DOCKER_HOST:-} ]]; then
+		[[ $DOCKER_HOST == unix://* ]] || die "$E_PRECONDITION" \
+			"DOCKER_HOST is $DOCKER_HOST, which is not a unix socket." \
+			"Unset it, or set it to unix://$RUNTIME_DIR/docker.sock."
+		socket=${DOCKER_HOST#unix://}
+	else
+		socket=$RUNTIME_DIR/docker.sock
+	fi
+	[[ -S $socket ]] || die "$E_PRECONDITION" \
+		"No rootless docker socket at $socket." \
+		"Start this account's daemon with 'systemctl --user enable --now docker'."
+	export DOCKER_HOST="unix://$socket"
+	local security
+	security=$(docker info --format '{{range .SecurityOptions}}{{.}} {{end}}' 2>/dev/null) ||
+		die "$E_PRECONDITION" "Cannot reach the docker daemon at $socket."
+	[[ $security == *name=rootless* ]] || die "$E_PRECONDITION" \
+		"The daemon at $socket is not rootless." \
+		"Point DOCKER_HOST at this account's own daemon, or set LOREM_DOCKER_MODE=sudo."
 }
 
 # systemd will not start a Type=oneshot unit that is already running; a human
@@ -214,7 +269,7 @@ load_config() {
 
 	: "${BACKUP_RCLONE_REMOTE:?is required, as <remote>:<prefix>, e.g. remote:example-backups/postgres}"
 	: "${BACKUP_AGE_RECIPIENTS:?is required, e.g. age1... age1...}"
-	: "${RCLONE_CONFIG:=/data/secrets/lorem-host/rclone.conf}"
+	: "${RCLONE_CONFIG:=${LOREM_SECRETS_DIR:-/data/secrets/lorem-host}/rclone.conf}"
 	: "${BACKUP_RETENTION_DAYS:=30}"
 	: "${BACKUP_MAX_AGE_HOURS:=26}"
 	export RCLONE_CONFIG

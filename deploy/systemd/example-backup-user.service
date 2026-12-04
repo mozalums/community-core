@@ -1,0 +1,28 @@
+# The rootless layout's backup unit: a systemd user unit in the account that
+# owns the deployment, beside the user unit that runs its docker daemon. No
+# User= line, because a user manager already runs as that account, and
+# backup.sh refuses root in this layout. The timer is example-backup.timer
+# unchanged: a user manager reads it the same way.
+#
+# Install as that account, under one name for both files, then replace
+# /srv/community/www/core below with the checkout's core directory:
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/systemd/example-backup-user.service ~/.config/systemd/user/community-backup.service
+#   cp deploy/systemd/example-backup.timer ~/.config/systemd/user/community-backup.timer
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now community-backup.timer
+# The account needs lingering (loginctl enable-linger <account>), or its user
+# manager, and with it the timer, stops when its last session ends.
+
+[Unit]
+Description=Community Postgres dump, encrypted, off the box
+Documentation=file:///srv/community/www/core/docs/operations.md
+After=docker.service network-online.target
+Wants=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/community/www/core
+ExecStart=/srv/community/www/core/deploy/backup.sh --quiet
+Nice=10
+TimeoutStartSec=3600

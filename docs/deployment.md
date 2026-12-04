@@ -122,8 +122,7 @@ Read them as root with `journalctl _UID=$(id -u community-prod)`.
 
 **Manual compose commands** drop the `sudo`: run them as the account, with the `dc` function [host configuration](#host-configuration-deploydeployenv) defines minus its `sudo`.
 
-**Not yet covered:** `deploy/backup.sh` still runs as root against the root daemon, so it cannot dump a rootless account's database.
-Until it can, a rootless environment's backups are `docker compose --profile backup run --rm -e DUMP_NAME=<file> backup` run as the account, into its own dumps directory.
+**Backups** run as the account too: `deploy/backup.sh` dumps through the account's own daemon, refuses to run as root in this layout, and is started by a systemd user timer in the account. [Operations](operations.md#install), "In the rootless layout", has the install.
 
 **The sudo layout** is `LOREM_DOCKER_MODE=sudo` in `deploy/deploy.env`: the host's root daemon, root-owned secrets, and sudo to reach both, as [first install](#first-install) and [deploy account](#deploy-account) describe.
 It is the less isolated choice.

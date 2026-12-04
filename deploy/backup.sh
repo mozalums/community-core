@@ -212,7 +212,7 @@ load_config() {
 	. "$SECRETS_FILE"
 	set +a
 
-	: "${BACKUP_RCLONE_REMOTE:?is required, e.g. b2:example-backups/postgres}"
+	: "${BACKUP_RCLONE_REMOTE:?is required, as <remote>:<prefix>, e.g. remote:example-backups/postgres}"
 	: "${BACKUP_AGE_RECIPIENTS:?is required, e.g. age1... age1...}"
 	: "${RCLONE_CONFIG:=/data/secrets/lorem-host/rclone.conf}"
 	: "${BACKUP_RETENTION_DAYS:=30}"

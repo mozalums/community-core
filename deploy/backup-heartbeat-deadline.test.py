@@ -56,7 +56,8 @@ BACKUP_HEARTBEAT_URL=http://127.0.0.1:{server.server_port}/ping
 ''')
                 secrets.chmod(0o600)
                 env = dict(os.environ, PATH=f'{root}/bin:' + os.environ['PATH'],
-                           LOREM_SECRETS_DIR=str(root / 'secrets'),
+                           LOREM_DOCKER_MODE='sudo',
+                        LOREM_SECRETS_DIR=str(root / 'secrets'),
                            LOREM_BACKUP_DIR=str(root / 'staging'),
                            LOREM_BACKUP_LOCK=str(root / 'lock'),
                            BACKUP_HEARTBEAT_DEADLINE='3')

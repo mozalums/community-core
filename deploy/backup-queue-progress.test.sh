@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 export BACKUP_SH=${BACKUP_SH:-$PWD/deploy/backup.sh}
+# Runs as root against stubs, which is the sudo layout.
+export LOREM_DOCKER_MODE=sudo
 source <(sed '/^# --- 1:/,$d' "$PWD/deploy/backup.test.sh")
 setup
 old=lorem-host-20200101T031500Z.dump.age

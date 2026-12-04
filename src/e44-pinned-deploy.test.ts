@@ -21,10 +21,17 @@ test('E44 R1: core keeps one example vhost and one example unit pair, and the do
 	const coreDeploy = files.filter((p) => /^deploy\/(nginx|systemd)\//.test(p)).sort();
 	assert.deepEqual(coreDeploy, [
 		'deploy/nginx/example.conf',
+		'deploy/systemd/example-backup-user.service',
 		'deploy/systemd/example-backup.service',
 		'deploy/systemd/example-backup.timer'
 	]);
 	assert.match(read('deploy/nginx/example.conf'), /server_name www\.example\.org;/);
+	// The rootless variant runs under the account's user manager, so it names no
+	// User= and installs with systemctl --user.
+	const user = read('deploy/systemd/example-backup-user.service');
+	assert.doesNotMatch(user, /^User=/m);
+	assert.match(user, /^ExecStart=\/srv\/community\/www\/core\/deploy\/backup\.sh --quiet$/m);
+	assert.match(user, /systemctl --user enable --now community-backup\.timer/);
 	const service = read('deploy/systemd/example-backup.service');
 	assert.match(service, /^WorkingDirectory=\/srv\/community\/www$/m);
 	assert.match(service, /^ExecStart=\/srv\/community\/www\/deploy\/backup\.sh --quiet$/m);

@@ -9,7 +9,12 @@ import { assertSkinAtBoot } from '$lib/skin/load';
 import builtSkin from '$skin/skin.yaml?raw';
 import { assertMailConfig } from '$lib/server/mail';
 import { PASSKEYS_ENABLED } from '$lib/server/passkeys';
-import { GITHUB_LINK_ENABLED, assertGithubLinkConfig } from '$lib/server/github-link';
+import {
+	GITHUB_CALLBACK_ROUTE,
+	GITHUB_LINK_ENABLED,
+	assertGithubLinkConfig,
+	isGithubCallback
+} from '$lib/server/github-link';
 import { ensureSchema } from '$lib/server/schema';
 import { startAuditPruner } from '$lib/server/audit';
 import { securityHeaders } from '$lib/server/security-headers';
@@ -218,7 +223,6 @@ function denyResponse(path: string, status: 401 | 403): Response {
 // it does, before any handler runs. Returned rather than thrown, so the response still passes
 // back through noStoreGated and securityHeaders.
 const PASSKEY_ROUTES = new Set(['/(auth)/auth/passkey', '/group/[slug]/members/[id]/passkeys']);
-const GITHUB_CALLBACK_ROUTE = '/group/[slug]/members/[id]/github/callback';
 const GITHUB_LINK_ROUTES = new Set(['/group/[slug]/members/[id]/github/connect', GITHUB_CALLBACK_ROUTE]);
 
 function featureOff(method: string): Response {
@@ -238,7 +242,7 @@ const authorization: Handle = async ({ event, resolve }) => {
 	// A guest on the GitHub callback is a member whose session ended while they
 	// were on GitHub. The callback refuses them in a sentence before reading
 	// anything; a login bounce would drop the code and say nothing.
-	const guestCallback = GITHUB_LINK_ENABLED && routeId === GITHUB_CALLBACK_ROUTE;
+	const guestCallback = isGithubCallback(routeId);
 	if (rule && !event.locals.user && !guestCallback) {
 		// The clean URL the visitor actually sees, not the route id.
 		const path = event.url.pathname;

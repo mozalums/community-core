@@ -18,6 +18,14 @@ import { github_link } from '$skin/skin.yaml';
 
 export const GITHUB_LINK_ENABLED = github_link !== undefined;
 
+// The callback answers every visitor with its own result: a refusal sentence
+// or the stored link. Hooks and layouts that would otherwise redirect (login,
+// access request, first-visit onboarding) step aside on this one route.
+export const GITHUB_CALLBACK_ROUTE = '/group/[slug]/members/[id]/github/callback';
+export function isGithubCallback(routeId: string | null | undefined): boolean {
+	return GITHUB_LINK_ENABLED && routeId === GITHUB_CALLBACK_ROUTE;
+}
+
 export type GithubOAuthClient = { clientId: string; clientSecret: string };
 
 // Thrown rather than read lazily on the first connect: a site that turned the

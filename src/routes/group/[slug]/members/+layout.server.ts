@@ -2,7 +2,7 @@ import { redirect } from '@sveltejs/kit';
 import { groupBase } from '$lib/group-nav';
 import { getGroupBySlug } from '$lib/server/groups';
 import { pendingRemovalFor } from '$lib/server/member-removal';
-import { GITHUB_LINK_ENABLED } from '$lib/server/github-link';
+import { isGithubCallback } from '$lib/server/github-link';
 import type { LayoutServerLoad } from './$types';
 
 // Members-only gate. The hooks layer already guarantees a signed-in user on
@@ -26,7 +26,7 @@ import type { LayoutServerLoad } from './$types';
 export const load: LayoutServerLoad = async ({ parent, params, url, locals, route }) => {
 	const { member, isGroupAdmin } = await parent();
 	if (member || isGroupAdmin) return {};
-	if (GITHUB_LINK_ENABLED && route.id === '/group/[slug]/members/[id]/github/callback') return {};
+	if (isGithubCallback(route.id)) return {};
 	const base = groupBase(url.pathname, params.slug);
 	const group = 'id' in params && params.id ? await getGroupBySlug(params.slug) : null;
 	if (group && (await pendingRemovalFor(group, params.id as string, locals.user ?? null))) {

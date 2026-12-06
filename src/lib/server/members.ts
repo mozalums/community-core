@@ -152,7 +152,8 @@ export async function listPublicMembers(groupId: string): Promise<PublicMember[]
 export async function resolveMember(
 	groupId: string,
 	email: string | null | undefined,
-	subject: string | null | undefined
+	subject: string | null | undefined,
+	{ bind = true }: { bind?: boolean } = {}
 ): Promise<{ member: Member | null; firstLogin: boolean }> {
 	if (subject) {
 		const bySubject = await query<MemberRow>(
@@ -172,7 +173,7 @@ export async function resolveMember(
 		const row = byEmail.rows[0];
 		if (row) {
 			let firstLogin = false;
-			if (subject && !row.ident_subject) {
+			if (bind && subject && !row.ident_subject) {
 				try {
 					// True → *this* request bound it (first login). False → a
 					// concurrent login bound it first, so it's not our first login.

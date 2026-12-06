@@ -1,22 +1,14 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 // Spelled in parts so scripts/check-neutral.ts, which refuses the credential's
 // name anywhere but the redaction deny-list, does not count this file.
 const SA = ['GOOGLE', 'SA'].join('_');
 
-// E12 requirements 9 and 10 are about the internal documents, which no clone
-// carries: `docs-internal/` is untracked on purpose. The assertions live here so
-// the branch holds them. Against the real documents they run only where that
-// directory is present; against the inputs written out below they run
-// everywhere, and those are what show each assertion can fail.
+// The checks run against inputs written out in this file, so they behave the
+// same in every clone and never read untracked notes.
 
-const DOCS = new URL('../docs-internal/', import.meta.url);
 const SESSION = 'CHANGELOG_2026_11_16.md';
-const overlay = {
-	skip: existsSync(DOCS) ? false : 'docs-internal/ is not present in this checkout'
-};
 
 type Files = Record<string, string>;
 
@@ -96,26 +88,6 @@ export function assertDocuments(files: Files): void {
 	assert.match(audit, /since `E12` their absence means nothing/);
 	assert.doesNotMatch(audit, /none of which the Google Sheet is upstream of/);
 }
-
-function overlayFiles(): Files {
-	return Object.fromEntries(
-		readdirSync(DOCS)
-			.filter((f) => f.endsWith('.md'))
-			.map((f) => [f, readFileSync(new URL(f, DOCS), 'utf8')])
-	);
-}
-
-// The two declarations below stay on one line each: the review's check looks
-// for `test('<name>'` verbatim, and a formatter would break the line after `test(`.
-// prettier-ignore
-test('R9: past changelogs still name the sheet-era identifiers, and the sweep is its own entry naming old and new', overlay, () => {
-	assertChangelogs(overlayFiles(), 10);
-});
-
-// prettier-ignore
-test('R10: the delivery table, the removal plan and the security audit describe the tree after E12', overlay, () => {
-	assertDocuments(overlayFiles());
-});
 
 // ---------------------------------------------------------------------------
 // Controlled inputs. Each `after` is the least text the assertions accept, and

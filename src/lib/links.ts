@@ -43,7 +43,14 @@ export type SiteDef = TemplateSite | MastodonSite | WebsiteSite;
 
 export type LinkEntry = { site: string; handle: string };
 
-export type RenderedLink = LinkEntry & { label: string; icon: string; href: string };
+// `verified` is set by the profile load alone, on a github link whose handle
+// is the account the member proved is theirs (src/lib/server/github-link.ts).
+export type RenderedLink = LinkEntry & {
+	label: string;
+	icon: string;
+	href: string;
+	verified?: true;
+};
 
 // The longest website address kept, the limit browsers and sitemaps use.
 export const MAX_LINK_LENGTH = 2048;

@@ -2,6 +2,7 @@ import { query } from '$lib/server/postgres';
 import type { AuditEntry } from '$lib/server/audit-core';
 import { log } from '$lib/server/log';
 import { bindSubject } from '$lib/server/member-write';
+import { ownsMemberRow } from '$lib/server/member-write-core';
 import { emailMd5, ensureAvatarRows } from '$lib/server/avatars';
 import { isUuid } from '$lib/group-nav';
 import {
@@ -68,6 +69,9 @@ const SELECT_COLS = `id, group_id, email, ident_subject, name, city, data, statu
 // can carry it by accident.
 export type MemberWithPrivate = Member & {
 	privateData: Record<string, unknown>;
+	// The GitHub login the member proved is theirs (github-link.ts). Optional in
+	// the type for the same reason as `username`.
+	githubLogin?: string | null;
 };
 
 const CHECKED_SQL = `(${CHECKED_SQL_VALUES.map((v) => `'${v}'`).join(', ')})`;
@@ -148,7 +152,8 @@ export async function listPublicMembers(groupId: string): Promise<PublicMember[]
 export async function resolveMember(
 	groupId: string,
 	email: string | null | undefined,
-	subject: string | null | undefined
+	subject: string | null | undefined,
+	{ bind = true }: { bind?: boolean } = {}
 ): Promise<{ member: Member | null; firstLogin: boolean }> {
 	if (subject) {
 		const bySubject = await query<MemberRow>(
@@ -168,7 +173,7 @@ export async function resolveMember(
 		const row = byEmail.rows[0];
 		if (row) {
 			let firstLogin = false;
-			if (subject && !row.ident_subject) {
+			if (bind && subject && !row.ident_subject) {
 				try {
 					// True → *this* request bound it (first login). False → a
 					// concurrent login bound it first, so it's not our first login.
@@ -202,13 +207,7 @@ export function canEditMember(
 	user: { subject: string; email: string } | null | undefined,
 	isAdmin: boolean
 ): boolean {
-	if (isAdmin) return true;
-	if (!user) return false;
-	if (member.identSubject && member.identSubject === user.subject) return true;
-	if (member.email && user.email && member.email.toLowerCase() === user.email.toLowerCase()) {
-		return true;
-	}
-	return false;
+	return isAdmin || ownsMemberRow(member, user);
 }
 
 // Single active member, scoped to the group, by the `[id]` segment of a profile
@@ -225,19 +224,22 @@ export async function getMemberById(
 ): Promise<MemberWithPrivate | null> {
 	// eslint-disable-next-line no-control-regex
 	if (/[^\x00-\x7f]/.test(ref)) return null;
-	type Row = MemberRow & { private_data: Record<string, unknown> | null };
+	type Row = MemberRow & {
+		private_data: Record<string, unknown> | null;
+		github_login: string | null;
+	};
 	const cols = SELECT_COLS.split(', ')
 		.map((c) => `m.${c}`)
 		.join(', ');
 	const { rows } = isUuid(ref)
 		? await query<Row>(
-				`SELECT ${cols}, m.private_data
+				`SELECT ${cols}, m.private_data, m.github_login
 				   FROM member m
 				  WHERE m.group_id = $1 AND m.id = $2 AND m.status = 'active'`,
 				[groupId, ref]
 			)
 		: await query<Row>(
-				`SELECT ${cols}, m.private_data
+				`SELECT ${cols}, m.private_data, m.github_login
 				   FROM member m
 				  WHERE m.group_id = $1 AND m.status = 'active'
 				    AND (m.username = $2
@@ -248,7 +250,9 @@ export async function getMemberById(
 				[groupId, ref]
 			);
 	const r = rows[0];
-	return r ? { ...mapMember(r), privateData: r.private_data ?? {} } : null;
+	return r
+		? { ...mapMember(r), privateData: r.private_data ?? {}, githubLogin: r.github_login }
+		: null;
 }
 
 // M1: full active-member list for the directory.

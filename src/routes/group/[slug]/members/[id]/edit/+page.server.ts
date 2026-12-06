@@ -21,6 +21,8 @@ import {
 import { avatarIdFor } from '$lib/server/avatars';
 import { skinCopy } from '$lib/server/skin-copy';
 import { PASSKEYS_ENABLED, reauthState, sessionIsFresh } from '$lib/server/passkeys';
+import { GITHUB_LINK_ENABLED } from '$lib/server/github-link';
+import { unlinkGithub } from '$lib/server/github-link-store';
 import { readIdentityIn, type Client } from '$lib/server/email-change-core';
 import { SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS } from '$lib/server/session-store';
 import { actorOf } from '$lib/server/audit-core';
@@ -96,6 +98,8 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 			PASSKEYS_ENABLED && canDelete
 				? { fresh: sessionIsFresh(locals.session), email: member.email }
 				: null,
+		// Owner only: the account linked is whoever finishes the GitHub flow.
+		github: GITHUB_LINK_ENABLED && canDelete ? { login: member.githubLogin ?? null } : null,
 		// Owner only, like the passkeys: whoever sets the address owns the account.
 		emailChange: canDelete
 			? {
@@ -195,6 +199,23 @@ export const actions: Actions = {
 			return fail(404, { releaseError: `${name} is not a retired name of this member` });
 		log.info('member-edit.username-released', { groupId: group.id, memberId: member.id });
 		return { released: name };
+	},
+
+	disconnectGithub: async ({ params, locals, url }) => {
+		if (!GITHUB_LINK_ENABLED) throw error(404, 'Not found');
+		const { group, member } = await resolveEditable(params, locals, url);
+		const user = locals.user;
+		const denied = () => error(403, 'Only the member can disconnect their GitHub account');
+		if (!user || !canEditMember(member, user, false)) throw denied();
+		const unlinked = await unlinkGithub({
+			group,
+			memberId: member.id,
+			owner: user,
+			actor: actorOf(user)
+		});
+		if (unlinked === 'not-yours') throw denied();
+		log.info('github.link.disconnected', { groupId: group.id, memberId: member.id });
+		return { githubDisconnected: true };
 	},
 
 	// Permanently delete this member, revoke their sessions, and — when it's the

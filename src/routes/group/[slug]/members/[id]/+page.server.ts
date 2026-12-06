@@ -16,6 +16,7 @@ import { avatarIdFor } from '$lib/server/avatars';
 import { profileHref } from '$lib/server/profile-url';
 import { offeredSites, renderLinks, storedLinks, type RenderedLink } from '$lib/links';
 import { isStarred } from '$lib/server/stars';
+import { GITHUB_LINK_ENABLED, markVerified } from '$lib/server/github-link';
 import type { PageServerLoad } from './$types';
 
 // Member profile. Sits under the members-gate layout, so it's members-only.
@@ -138,6 +139,8 @@ export const load: PageServerLoad = async ({ params, locals, parent, url }) => {
 		return [pair(f, value), ...(country ? [pair(countryField!, country)] : [])].join('&');
 	};
 
+	const githubLogin = GITHUB_LINK_ENABLED ? (member.githubLogin ?? null) : null;
+
 	const details: ProfileDetail[] = [];
 	const privateFields: {
 		key: string;
@@ -165,7 +168,7 @@ export const load: PageServerLoad = async ({ params, locals, parent, url }) => {
 			if (!visible(f)) continue;
 			// Private or not, a link is shown only as the server builds it, and
 			// never for a site the skin stopped offering.
-			const links = renderLinks(storedLinks(stored(f)), offeredSites(f));
+			const links = markVerified(renderLinks(storedLinks(stored(f)), offeredSites(f)), githubLogin);
 			if (f.visibility === 'private') {
 				privateFields.push({ key: f.key, label: f.label, value: null, links });
 				continue;

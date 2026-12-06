@@ -44,6 +44,8 @@ export type ExportMember = {
 	status: string;
 	data: Record<string, unknown>;
 	privateData: Record<string, unknown>;
+	// member.github_login: the GitHub account the member proved is theirs.
+	githubLogin?: string | null;
 };
 
 export type ExportColumn = {
@@ -59,6 +61,11 @@ export const STATUS_KEY = 'status';
 // field's own key names the stored value, in the STORED_SUFFIX column.
 export const LOGIN_KEY = 'login';
 export const STORED_SUFFIX = ' (stored)';
+// The linked GitHub login (src/lib/server/github-link.ts), present once any
+// member in the file has one. Out only: a link is proven by the member through
+// GitHub, so the import reads this column as one it never writes.
+export const GITHUB_KEY = 'github_login';
+export const GITHUB_LABEL = 'GitHub (linked)';
 
 // A cell holding anything but a string is written as JSON after this marker,
 // so an object keeps its content and a list keeps its element boundaries. A
@@ -102,8 +109,8 @@ export function decodeCell(cell: string): unknown {
 }
 
 // Headings, encoded so each one names one key and is decoded from the schema
-// alone. A declared field is headed by its label and the Status column by
-// STATUS_LABEL. An `x.<header>` key is headed by its original header text when
+// alone. A declared field is headed by its label and the Status and GitHub columns by
+// STATUS_LABEL and GITHUB_LABEL. An `x.<header>` key is headed by its original header text when
 // that text cannot be mistaken for another heading, and by its full key
 // otherwise: when the text repeats a reserved heading, starts with `x.`
 // itself, or is blank or padded. Comparison ignores case and surrounding
@@ -112,7 +119,7 @@ const norm = (h: string) => h.trim().toLowerCase();
 
 function headingRules(schema: readonly FieldDef[]) {
 	const declared = new Set(schema.map((f) => f.key));
-	for (const key of [STATUS_KEY, LOGIN_KEY]) {
+	for (const key of [STATUS_KEY, LOGIN_KEY, GITHUB_KEY]) {
 		if (declared.has(key)) {
 			throw new Error(`the field schema declares "${key}", a key the export reserves`);
 		}
@@ -122,7 +129,11 @@ function headingRules(schema: readonly FieldDef[]) {
 	const stored = email && email.label + STORED_SUFFIX;
 	// Without an email-role field the login heading is no field's label, so it
 	// is reserved here; with one, the label loop below reserves it.
-	const reserved = new Set([norm(STATUS_LABEL), ...(email ? [] : [norm(login)])]);
+	const reserved = new Set([
+		norm(STATUS_LABEL),
+		norm(GITHUB_LABEL),
+		...(email ? [] : [norm(login)])
+	]);
 	for (const label of [...schema.map((f) => f.label), ...(stored ? [stored] : [])]) {
 		if (norm(label).startsWith(UNMAPPED_PREFIX) || reserved.has(norm(label))) {
 			throw new Error(`the field label "${label}" cannot be told apart from another heading`);
@@ -138,6 +149,7 @@ export function columnHeading(
 ): string {
 	const { reserved, email, login, stored } = headingRules(schema);
 	if (key === STATUS_KEY) return STATUS_LABEL;
+	if (key === GITHUB_KEY) return GITHUB_LABEL;
 	if (key === LOGIN_KEY) return login;
 	if (key === email?.key) return stored!;
 	const field = schema.find((f) => f.key === key);
@@ -165,6 +177,7 @@ export function columnKey(
 ): string {
 	const { email, login, stored } = headingRules(schema);
 	if (heading === STATUS_LABEL) return STATUS_KEY;
+	if (heading === GITHUB_LABEL) return GITHUB_KEY;
 	if (heading === login) return LOGIN_KEY;
 	if (email && heading === stored) return email.key;
 	const field = schema.find((f) => f.label === heading);
@@ -223,6 +236,13 @@ export function exportColumns(
 			f.role !== 'email' ? [column(f)] : [login, ...(opts.includePrivate ? [column(f)] : [])]
 		)
 	];
+	if (members.some((m) => m.githubLogin)) {
+		columns.push({
+			heading: columnHeading(GITHUB_KEY, schema),
+			key: GITHUB_KEY,
+			read: (m) => m.githubLogin ?? undefined
+		});
+	}
 	if (opts.includeRemoved) {
 		columns.push({ heading: STATUS_LABEL, key: STATUS_KEY, read: (m) => m.status });
 	}
@@ -277,7 +297,7 @@ export function readMemberCsv(
 		}
 		const out: ImportedMember = { email, status: undefined, values: {} };
 		cells.forEach((c, i) => {
-			if (keys[i] === LOGIN_KEY) return;
+			if (keys[i] === LOGIN_KEY || keys[i] === GITHUB_KEY) return;
 			if (keys[i] === STATUS_KEY) out.status = decodeCell(c);
 			else if (c !== '') out.values[keys[i]] = decodeCell(c);
 		});
@@ -311,6 +331,9 @@ type Queryable = {
 // private_data is not selected for a variant that does not print it, so no
 // code path between here and the response can leak it. Both bags arrive as
 // text for parseJsonExact; the driver's own jsonb parser rounds numbers.
+// github_login is read through to_jsonb, which answers null for a column the
+// database does not have yet: scripts/export-members.ts runs no migration, and
+// an export from a database a migration behind still has to work.
 export async function loadExportMembers(
 	db: Queryable,
 	groupId: string,
@@ -321,8 +344,10 @@ export async function loadExportMembers(
 		status: string;
 		data: string | null;
 		private_data: string | null;
+		github_login: string | null;
 	}>(
 		`SELECT email, status, data::text AS data,
+		        to_jsonb(member) ->> 'github_login' AS github_login,
 		        ${opts.includePrivate ? 'private_data::text AS private_data' : `'{}' AS private_data`}
 		   FROM member
 		  WHERE group_id = $1 ${opts.includeRemoved ? '' : `AND status = 'active'`}
@@ -334,7 +359,8 @@ export async function loadExportMembers(
 		status: r.status,
 		data: r.data === null ? {} : (parseJsonExact(r.data) as Record<string, unknown>),
 		privateData:
-			r.private_data === null ? {} : (parseJsonExact(r.private_data) as Record<string, unknown>)
+			r.private_data === null ? {} : (parseJsonExact(r.private_data) as Record<string, unknown>),
+		githubLogin: r.github_login
 	}));
 }
 

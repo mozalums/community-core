@@ -213,6 +213,9 @@ export const SKIN_SCHEMA = object({
 			passkeys: optional(boolean())
 		})
 	),
+	// Off when left out, unlike `auth`: present, members may prove a GitHub
+	// account is theirs, which needs an OAuth client (src/lib/server/github-link.ts).
+	github_link: optional(object({})),
 	// Words this community keeps from members on top of core's reserved list.
 	// Spelled as a username would be, so a word that could never be typed is
 	// refused here instead of reserving nothing.

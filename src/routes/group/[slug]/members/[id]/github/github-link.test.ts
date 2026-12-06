@@ -527,6 +527,15 @@ test('R4: a callback from anyone but the row’s own member changes nothing and 
 	assert.equal(codes.get(bobs.code)!.spent, false, 'a refused flow spent its code at GitHub');
 });
 
+test('R4: a callback for a member id that does not exist answers as not yours, not 404', async () => {
+	const { j, code, state: s } = await startedFor(BOB_ID, BOB, { id: 6, login: 'bob-gh' });
+	const before = state();
+	const out = await callback('00000000-0000-4000-8000-000000000000', BOB, qs({ code, state: s }), j);
+	await refused('not-yours', out, before);
+	assert.equal((out as { editHref: unknown }).editHref, null);
+	assert.equal(codes.get(code)!.spent, false, 'a refused flow spent its code at GitHub');
+});
+
 test('R4: an account already linked to another member of the group changes nothing and says why', async () => {
 	const ada = await startedFor(ADA_ID, ADA, { id: 4242, login: 'shared' });
 	await callback(ADA_ID, ADA, qs({ code: ada.code, state: ada.state }), ada.j);

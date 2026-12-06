@@ -43,8 +43,13 @@ export const load: PageServerLoad = async ({ params, locals, url, cookies }) => 
 
 	const group = await getGroupBySlug(params.slug);
 	if (!group) throw error(404, 'No such community');
+	// The members layout lets non-members reach this page, so a missing row
+	// answers like someone else's: a 404 here would tell them which ids exist.
 	const member = await getMemberById(group.id, params.id);
-	if (!member) throw error(404, 'No such member');
+	if (!member) {
+		log.warn('github.link.refused', { groupId: group.id, reason: 'not-yours' satisfies Refusal });
+		return { refusal: REFUSALS['not-yours'], editHref: null };
+	}
 
 	const editHref = `${groupBase(url.pathname, params.slug)}/members/${memberRef(member)}/edit`;
 	const refuse = (reason: Refusal) => {

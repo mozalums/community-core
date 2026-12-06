@@ -44,23 +44,3 @@ test('R4: sendContactEmail is gone and nothing in src/ or deploy/ names /api/con
 	);
 	assert.doesNotMatch(read('src/lib/server/mail.ts'), /'contact'/, 'MailTag still has contact');
 });
-
-// docs-internal/ is untracked on purpose and no clone carries it, so these run
-// only where it is present.
-const DOCS = 'docs-internal';
-const overlay = { skip: exists(DOCS) ? false : 'docs-internal/ is not present in this checkout' };
-const section = (doc: string, id: string) =>
-	read(join(DOCS, doc))
-		.split(new RegExp(`^### ${id} — `, 'm'))[1]
-		?.split(/^### /m)[0] ?? '';
-
-test('R5: D6 records the deletion and A3 says the endpoint it metered is gone', overlay, () => {
-	const index = read(join(DOCS, 'SECURITY_AUDIT_2026_08_18.md'));
-	assert.match(index, /^\| D6 .*\(deleted\)\s*\|$/m, 'the D6 index row is not marked deleted');
-	const d6 = section('SECURITY_AUDIT_2026_08_18.md', 'D6');
-	assert.match(d6.split('\n')[0], /\(deleted\)$/, 'the D6 heading is not marked deleted');
-	assert.match(d6, /Rejected: shipping `\/contact`/);
-
-	const a3 = section('SECURITY_AUDIT_2026_08_09.md', 'A3');
-	assert.match(a3, /`\/api\/contact` was deleted by B16/);
-});

@@ -8,6 +8,7 @@ import { deleteAvatar } from '$lib/server/avatars';
 import { deleteSession, deleteUserSessions } from '$lib/server/session-store';
 import { actorOf, auditIn, type Queryable } from '$lib/server/audit-core';
 import { log } from '$lib/server/log';
+import { requestRepoSync } from '$lib/server/repo-access';
 import type { Group } from '$lib/server/groups';
 
 /** What a removal clears once the row is gone: the photo keyed by the address, and the sessions indexed under each subject. */
@@ -196,6 +197,7 @@ export async function removeMember(
 			});
 			return finishRemoval(client, group.id, target, self ? user : null, self ? sid : undefined);
 		});
+		requestRepoSync('member-removed');
 		if (cleaned === null) {
 			// This attempt ended nothing, and whether the attempt that did kept the
 			// sessions is not recorded, so the cookie is left alone. A session that

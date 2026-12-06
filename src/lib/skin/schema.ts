@@ -158,6 +158,9 @@ export const CAST_ROLES = [
 	'non-member'
 ] as const;
 
+// The collaborator permissions repo_access may grant, lowest first.
+export const REPO_PERMISSIONS = ['pull', 'triage'] as const;
+
 // The member row's typed columns, derived from the fields that name one.
 export const PROMOTED_COLUMNS = ['email', 'name', 'city'] as const;
 
@@ -216,6 +219,22 @@ export const SKIN_SCHEMA = object({
 	// Off when left out, unlike `auth`: present, members may prove a GitHub
 	// account is theirs, which needs an OAuth client (src/lib/server/github-link.ts).
 	github_link: optional(object({})),
+	// Off when left out. Present, members of `group` with a linked GitHub
+	// account are invited to `repo` as collaborators (src/lib/server/repo-access.ts).
+	// `permission` stops at triage: a sync that could grant write would let a
+	// membership approval push code.
+	repo_access: optional(
+		object({
+			repo: string({
+				pattern: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/,
+				expect: 'a GitHub repository as owner/name'
+			}),
+			group: optional(
+				string({ pattern: /^[a-z0-9][a-z0-9-]*$/, expect: 'a group slug (a-z, 0-9, -)' })
+			),
+			permission: optional(oneOf(REPO_PERMISSIONS))
+		})
+	),
 	// Words this community keeps from members on top of core's reserved list.
 	// Spelled as a username would be, so a word that could never be typed is
 	// refused here instead of reserving nothing.
@@ -653,6 +672,13 @@ export function validateSkin(value: unknown, file: string): Skin {
 	const issues: SkinIssue[] = [];
 	check(SKIN_SCHEMA, value, '', issues);
 	if (!issues.length) checkFields((value as Skin).fields, issues);
+	if (!issues.length && (value as Skin).repo_access && !(value as Skin).github_link) {
+		issues.push({
+			path: 'repo_access',
+			found: 'repo_access without github_link',
+			expected: 'github_link as well (repo access invites the GitHub accounts members link)'
+		});
+	}
 	if (issues.length) throw new SkinError(file, issues);
 	return value as Skin;
 }

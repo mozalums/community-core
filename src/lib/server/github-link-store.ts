@@ -5,6 +5,7 @@
 import type { GithubAccount } from '$lib/server/github-oauth';
 import { linkGithubIn, unlinkGithubIn, type GithubLinkInput } from '$lib/server/member-write-core';
 import { query, withTransaction } from '$lib/server/postgres';
+import { requestRepoSync } from '$lib/server/repo-access';
 
 export async function readGithubLogin(memberId: string): Promise<string | null> {
 	const { rows } = await query<{ github_login: string }>(
@@ -20,7 +21,9 @@ export async function linkGithub(
 	input: GithubLinkInput & { account: GithubAccount }
 ): Promise<'linked' | 'taken' | 'not-yours'> {
 	try {
-		return await withTransaction((client) => linkGithubIn(client, input));
+		const out = await withTransaction((client) => linkGithubIn(client, input));
+		if (out === 'linked') requestRepoSync('github-connected');
+		return out;
 	} catch (e) {
 		// Two members finishing with one account at once: the index decides.
 		if ((e as { code?: string }).code === UNIQUE_VIOLATION) return 'taken';
@@ -28,6 +31,8 @@ export async function linkGithub(
 	}
 }
 
-export function unlinkGithub(input: GithubLinkInput): Promise<boolean | 'not-yours'> {
-	return withTransaction((client) => unlinkGithubIn(client, input));
+export async function unlinkGithub(input: GithubLinkInput): Promise<boolean | 'not-yours'> {
+	const out = await withTransaction((client) => unlinkGithubIn(client, input));
+	if (out === true) requestRepoSync('github-disconnected');
+	return out;
 }

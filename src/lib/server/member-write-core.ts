@@ -847,3 +847,19 @@ export async function unlinkGithubIn(
 	});
 	return true;
 }
+
+// The logins GitHub currently reports for linked ids, as the repo-access sync
+// reads them. The id is the identity and stays; only its display name follows
+// a rename. Not audited: GitHub changed the name, nobody here did.
+export async function refreshGithubLoginsIn(
+	client: Client,
+	users: readonly { id: string; login: string }[]
+): Promise<void> {
+	if (!users.length) return;
+	await client.query(
+		`UPDATE member m SET github_login = u.login
+		   FROM unnest($1::bigint[], $2::text[]) AS u(id, login)
+		  WHERE m.github_user_id = u.id AND m.github_login IS DISTINCT FROM u.login`,
+		[users.map((u) => u.id), users.map((u) => u.login)]
+	);
+}

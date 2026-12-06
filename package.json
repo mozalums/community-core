@@ -48,6 +48,8 @@
 		"vite": "^7.3.0"
 	},
 	"dependencies": {
+		"@octokit/app": "16.1.5",
+		"@octokit/core": "7.0.8",
 		"@simplewebauthn/browser": "14.0.0",
 		"@simplewebauthn/server": "14.1.0",
 		"@upstash/redis": "^1.41.1",

@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, mock, test } from 'node:test';
+import pg from 'pg';
+import { FakeGithub, testAppKey } from './github-fake';
+
+// The sync's Postgres half against a real database and a fake GitHub:
+// migration 25, who is wanted (active members of the configured group with a
+// link), the grant rows and their audit rows, the login written back to the
+// member row, and the advisory lock that keeps two runs from overlapping.
+//
+//   AUDIT_TEST_DATABASE_URL=postgres://… pnpm test
+const url = process.env.AUDIT_TEST_DATABASE_URL;
+const opts = { skip: url ? false : 'AUDIT_TEST_DATABASE_URL unset' };
+const pool = url ? new pg.Pool({ connectionString: url, max: 6 }) : null;
+
+mock.module('$lib/server/postgres', {
+	namedExports: {
+		pgPool: () => pool,
+		query: (text: string, values?: unknown[]) => pool!.query(text, values)
+	}
+});
+mock.module('$lib/server/log', {
+	namedExports: { log: { debug() {}, info() {}, warn() {}, error() {} } }
+});
+globalThis.fetch = (async () => {
+	throw new Error('a test reached for the network');
+}) as typeof fetch;
+
+const { migrate } = await import('./migrations');
+const { syncRepoAccess, pgRepoAccessStore, grantStateFor, repoAccessOverview } =
+	await import('./repo-access');
+const { createRepoClient } = await import('./github-app');
+
+const KEY = testAppKey();
+const APP_ID = '4242';
+const CFG = { repo: 'example/skin', group: 'repo-access-test', permission: 'triage' as const };
+let group = '';
+let other = '';
+let gh: FakeGithub;
+
+const store = () => pgRepoAccessStore(pool as never);
+const client = () =>
+	createRepoClient({ appId: APP_ID, privateKey: KEY.privateKey }, CFG.repo, { fetch: gh.fetch });
+const once = () => syncRepoAccess({ config: CFG, store: store(), client: client() });
+// repo-access-triggers.pg.test.ts may hold the one sync lock on this database
+// at the same moment, so a run that finds it held tries again.
+async function sync() {
+	for (let i = 0; i < 100; i++) {
+		const r = await once();
+		if (r?.outcome !== 'busy') return r;
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	assert.fail('the sync lock never came free');
+}
+
+async function groupNamed(slug: string) {
+	const { rows } = await pool!.query<{ id: string }>(
+		`INSERT INTO "group" (slug, name) VALUES ($1, $1)
+		 ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+		[slug]
+	);
+	return rows[0].id;
+}
+
+async function linked(
+	groupId: string,
+	email: string,
+	id: number,
+	login: string,
+	status = 'active'
+) {
+	gh.user(id, login);
+	const { rows } = await pool!.query<{ id: string }>(
+		`INSERT INTO member (group_id, email, name, data, status, github_user_id, github_login)
+		 VALUES ($1, $2, 'x', '{"name":"x"}', $3, $4, $5) RETURNING id`,
+		[groupId, email, status, id, login]
+	);
+	return rows[0].id;
+}
+
+const grants = async () =>
+	(
+		await pool!.query(
+			`SELECT github_user_id::text AS id, login, state, granted_at IS NOT NULL AS granted
+			   FROM repo_grant ORDER BY github_user_id`
+		)
+	).rows;
+const audits = async () =>
+	(
+		await pool!.query<{ action: string; meta: Record<string, unknown> }>(
+			`SELECT action, meta FROM audit_event WHERE group_id = $1 AND action LIKE 'repo-access.%' ORDER BY id`,
+			[group]
+		)
+	).rows;
+
+before(async () => {
+	if (!pool) return;
+	await migrate(pool);
+	group = await groupNamed(CFG.group);
+	other = await groupNamed('repo-access-other');
+});
+
+beforeEach(async () => {
+	if (!pool) return;
+	gh = new FakeGithub('example', 'skin', KEY.publicKey, APP_ID);
+	await pool.query('DELETE FROM repo_grant');
+	await pool.query('DELETE FROM repo_sync');
+	for (const g of [group, other]) {
+		await pool.query('DELETE FROM member WHERE group_id = $1', [g]);
+		await pool.query('DELETE FROM audit_event WHERE group_id = $1', [g]);
+	}
+});
+
+after(async () => {
+	await pool?.end();
+});
+
+test(
+	'pg R2: migration 25 creates repo_grant keyed by the GitHub id, holding invited or granted',
+	opts,
+	async () => {
+		const { rows } = await pool!.query(
+			`SELECT column_name, data_type, is_nullable FROM information_schema.columns
+		  WHERE table_schema = current_schema() AND table_name = 'repo_grant'
+		  ORDER BY ordinal_position`
+		);
+		assert.deepEqual(
+			rows.map((r) => `${r.column_name} ${r.data_type} ${r.is_nullable}`),
+			[
+				'github_user_id bigint NO',
+				'login text NO',
+				'state text NO',
+				'invited_at timestamp with time zone NO',
+				'granted_at timestamp with time zone YES'
+			]
+		);
+		await assert.rejects(
+			pool!.query(`INSERT INTO repo_grant (github_user_id, login, state) VALUES (1, 'a', 'admin')`),
+			/check constraint/
+		);
+	}
+);
+
+test(
+	'pg R3 R6: active linked members of the configured group are invited, recorded and audited',
+	opts,
+	async () => {
+		const ada = await linked(group, 'ada@example.org', 9001, 'ada');
+		await linked(group, 'gone@example.org', 9002, 'gone', 'removed');
+		await pool!.query(
+			`INSERT INTO member (group_id, email, name, data) VALUES ($1, 'nolink@example.org', 'x', '{}')`,
+			[group]
+		);
+		await linked(other, 'elsewhere@example.org', 9003, 'elsewhere');
+
+		const r = await sync();
+		assert.equal(r?.outcome, 'ok');
+		assert.deepEqual(r?.invited, ['ada']);
+		assert.deepEqual(
+			gh.calls.filter((c) => c.method === 'PUT'),
+			[
+				{
+					method: 'PUT',
+					path: '/repos/example/skin/collaborators/ada',
+					body: { permission: 'triage' }
+				}
+			]
+		);
+		assert.deepEqual(await grants(), [
+			{ id: '9001', login: 'ada', state: 'invited', granted: false }
+		]);
+		assert.deepEqual(
+			(await audits()).map((a) => a.action),
+			['repo-access.invited']
+		);
+		assert.equal(await grantStateFor(ada), 'invited');
+		const overview = await repoAccessOverview(group);
+		assert.deepEqual(
+			overview.members.map((m) => [m.login, m.state]),
+			[['ada', 'invited']]
+		);
+		assert.equal(overview.lastRun?.outcome, 'ok');
+	}
+);
+
+test(
+	'pg R3 R8: acceptance, then removal: granted, revoked, and the row deleted',
+	opts,
+	async () => {
+		const ada = await linked(group, 'ada@example.org', 9001, 'ada');
+		await sync();
+		gh.accept(9001);
+		await sync();
+		assert.deepEqual(await grants(), [
+			{ id: '9001', login: 'ada', state: 'granted', granted: true }
+		]);
+		assert.equal(await grantStateFor(ada), 'granted');
+
+		await pool!.query(`UPDATE member SET status = 'removed' WHERE id = $1`, [ada]);
+		const r = await sync();
+		assert.deepEqual(r?.revoked, ['ada']);
+		assert.deepEqual(await grants(), [], 'a removed member’s GitHub id was kept');
+		assert.ok(!gh.collaborators.has(9001));
+		assert.deepEqual(
+			(await audits()).map((a) => a.action),
+			['repo-access.invited', 'repo-access.accepted', 'repo-access.revoked']
+		);
+	}
+);
+
+test('pg R3: the member row’s login follows a rename on GitHub', opts, async () => {
+	const ada = await linked(group, 'ada@example.org', 9001, 'ada');
+	gh.collaborators.set(9001, { id: 9001, login: 'ada-renamed', role: 'admin' });
+	await sync();
+	const { rows } = await pool!.query(`SELECT github_login FROM member WHERE id = $1`, [ada]);
+	assert.equal(rows[0].github_login, 'ada-renamed');
+	assert.deepEqual(gh.writes(), [], 'an existing admin was called');
+});
+
+test('pg R4 R6: a failed read revokes nothing and records the failed run', opts, async () => {
+	const ada = await linked(group, 'ada@example.org', 9001, 'ada');
+	await sync();
+	await pool!.query(`UPDATE member SET status = 'removed' WHERE id = $1`, [ada]);
+	gh.failRead = 'invitations';
+	const r = await sync();
+	assert.equal(r?.outcome, 'failed');
+	assert.equal((await grants()).length, 1);
+	assert.equal(gh.invitations.length, 1);
+	assert.equal((await audits()).at(-1)?.action, 'repo-access.sync-failed');
+	const { rows } = await pool!.query(`SELECT outcome, detail FROM repo_sync`);
+	assert.equal(rows[0].outcome, 'failed');
+	assert.match(rows[0].detail, /nothing was revoked/);
+});
+
+test('pg R5 R8: two concurrent syncs do not overlap; the second answers busy', opts, async () => {
+	await linked(group, 'ada@example.org', 9001, 'ada');
+	let open!: () => void;
+	gh.gate = new Promise<void>((r) => (open = r));
+	const first = sync();
+	// Let the first run take the lock and reach GitHub before the second starts.
+	while (!gh.calls.length) await new Promise((r) => setTimeout(r, 5));
+	const second = await once();
+	assert.equal(second?.outcome, 'busy');
+	open();
+	gh.gate = null;
+	const r = await first;
+	assert.equal(r?.outcome, 'ok');
+	assert.equal(gh.calls.filter((c) => c.method === 'PUT').length, 1);
+	const third = await sync();
+	assert.equal(third?.outcome, 'ok', 'the lock was not released');
+});

@@ -751,6 +751,22 @@
 						login and nothing else.
 					{/if}
 				</p>
+				{#if data.github.repo?.state === 'invited'}
+					<p class="mt-2 text-sm" data-repo-access="invited">
+						<span class="font-medium">Invited</span> to
+						<span class="font-mono">{data.github.repo.name}</span>.
+						<a
+							class="font-medium text-blue-700 hover:underline dark:text-blue-400"
+							href={`https://github.com/${data.github.repo.name}/invitations`}
+							rel="noopener noreferrer">Accept the invitation on GitHub</a
+						>
+					</p>
+				{:else if data.github.repo?.state === 'granted'}
+					<p class="mt-2 text-sm" data-repo-access="granted">
+						<span class="font-medium">Collaborator</span> on
+						<span class="font-mono">{data.github.repo.name}</span>.
+					</p>
+				{/if}
 				<div class="mt-3 flex gap-3">
 					<form method="POST" action={`${profileHref}/github/connect`}>
 						<button

@@ -111,6 +111,37 @@ Stored in `member.github_user_id` and `member.github_login` (migration 24, see [
 
 Log lines: `github.link.connected`, `github.link.disconnected`, `github.link.refused` (with the reason), `github.link.rate-limited` and, at boot, `boot.github-link-refused`.
 
+## Repo access
+
+A community whose skin lives in a private GitHub repository can let its members open pull requests against it. On a private repository that needs each person invited as a collaborator, and removed when they stop being a member. Repo access does both for one repository and one group: every active member of the group with a [linked GitHub account](#github-linking) is invited, and the access it granted is revoked when they leave. Off unless the skin sets [`repo_access`](skin.md#repo-access), which needs `github_link` too.
+
+- **Who is invited.** Active members (`status = 'active'`) of `repo_access.group` (default `site.default_group`) whose row has a `github_user_id`, with the skin's `permission`: `pull` (read) or `triage`, never higher. The invite goes to the account's current login, looked up by its numeric id at the time, so a login renamed and taken by someone else since the member connected is never the one invited.
+- **What a sync reads first.** Every collaborator on the repository (`affiliation=all`, so outside, direct and org-granted access alike), every pending invitation, and, when the owner is an organization, every member of that organization. An id in any of these is never invited: GitHub's add-collaborator call also sets the permission of someone already on the repository, so calling it for a maintainer who is also a member would demote them. If any of these reads fails, the run changes nothing, revokes nothing, and records the failure.
+- **What it revokes.** Only an id it invited itself, which is an id with a row in `repo_grant`, once that id is no longer wanted: the member was removed or purged, left the active state, disconnected GitHub, or reconnected a different account. A pending invitation is canceled; an accepted one is removed as a collaborator. The row is deleted once the revoke succeeds, so a former member's GitHub id is not kept. If the person's role on the repository is now above `triage`, or they have since joined the owning organization, someone else gave them that access, so the sync deletes its row, writes `repo-access.revoke-skipped`, and leaves them alone.
+- **Invitations.** An invitation accepted on GitHub moves the row to `granted` on the next run. An invitation that expired unaccepted (GitHub expires them after 7 days) is canceled and sent again. A declined or hand-canceled invitation leaves the member wanted and not on the repository, so the next run invites them again; a member who does not want access disconnects GitHub. Changing `permission` applies to new invitations only, since an existing collaborator is never called with add-collaborator.
+- **Limits.** GitHub rate-limits API calls and caps how many invitations one repository may send in 24 hours. Either stops that run's invitations without an error (the outcome reads `limited`); the next run starts again with whoever is still not invited, lowest GitHub id first.
+- **When it runs.** After a membership request is approved, after a member is removed, and after a member connects, reconnects or disconnects GitHub, each once the write has committed and never as part of it: a GitHub outage cannot fail an approval, a removal or a connect. Also hourly, on an in-process timer started at boot, so a change no trigger sees (a roster import that removes members, an invitation accepted on GitHub) lands within the hour. A Postgres advisory lock keeps two runs from overlapping on one replica or many; a run that finds the lock held retries a minute later. Requests during a run fold into one more run after it.
+- **What members and admins see.** The member's own GitHub card on their edit page says "Invited", with a link to `https://github.com/<repo>/invitations` to accept, or "Collaborator". Group admins of the configured group get a Repo access page in the admin area (`/admin/repo-access`) listing each member with a linked account and their state, the last run's time and outcome, and a Sync now button. Every other group's page is a 404.
+- **Audit.** Each invite (`repo-access.invited`, with `meta.resent` for an expired one sent again), acceptance seen (`repo-access.accepted`), revoke (`repo-access.revoked`), skipped revoke (`repo-access.revoke-skipped`) and failed run (`repo-access.sync-failed`) writes an `authz` [audit](#audit-trail) row whose `meta` carries the repository, the GitHub id and the login. Runs triggered by a write or the timer are attributed to `system:repo-access`, Sync now to the admin who pressed it.
+
+**What the sync never does.** It never calls add-collaborator for anyone already a collaborator, invited or in the owning organization, so it never changes their permission. It never removes or uninvites anyone it did not invite, so a collaborator added by hand stays. It never grants more than `triage`. It never revokes on a run whose reads did not all succeed. It touches one repository, the one named in the skin.
+
+**The GitHub App.** The sync authenticates as a GitHub App, not as a person, through the pinned `@octokit/app`, which signs the app's JWT and mints a short-lived installation token. Create the app under the account that owns the repository with these permissions and nothing else:
+
+- Repository permissions: **Administration**, read and write. Collaborators and invitations are administration endpoints.
+- Organization permissions: **Members**, read. The sync reads the organization's members so it never invites one.
+
+No webhook, no events, no user authorization. Install it on the one repository only ("Only select repositories"), never on all of them. Set the app's numeric id as `GITHUB_APP_ID` and its private key, base64-encoded on one line (`base64 < app.private-key.pem | tr -d '\n'`), as `GITHUB_APP_PRIVATE_KEY_B64` ([configuration](configuration.md#variables)): the env file carries no line breaks and the compose stack mounts no secret file. Every GitHub call has a 10-second timeout. The key is never logged or written into an error; a failed call is reported by its name and HTTP status alone.
+
+**Forks on a private repository.** A collaborator with `pull` or `triage` cannot push a branch, so they open a pull request from a fork. On a repository owned by an organization, two organization settings make that work:
+
+- **Allow forking of private repositories** (organization settings, Member privileges, Repository forking), and the same setting on the repository itself.
+- **Run workflows from fork pull requests** (organization settings, Actions, General, Fork pull request workflows in private repositories), with **Send secrets and variables to workflows from fork pull requests** left off, so a fork's pull request runs checks without the repository's secrets.
+
+Stored in `repo_grant` and `repo_sync` (migration 25, see [data model](data-model.md#data-model)). With `repo_access` set and either variable unset, or a key that does not decode to a PEM, the app refuses to start and names the variable; with `repo_access` and no `github_link`, the skin fails to load.
+
+Log lines: `repo-access.synced` (with counts), `repo-access.limited`, `repo-access.sync-failed` (with the reason), `repo-access.sync-error` and, at boot, `boot.repo-access-refused`.
+
 ## Sign-in email change
 
 The sign-in address is the identity key: `member.email` and `member.ident_subject` in every group the member belongs to, the `group_admin` rows that make them an admin, the `member_star` rows they starred with, and the Redis index of their sessions. A member changes it themself, from a Sign-in email card on their own profile edit page (`/members/[id]/edit`). A group admin editing someone else's profile sees no card and the endpoint refuses them, because whoever sets the address can sign in as the account. The flow follows the usual pattern for this: recent sign-in to request it, proof of the new address to apply it, and a notice to the old address with a way back.
@@ -245,22 +276,28 @@ Profile edits and deletions write Postgres alone and record themselves here, on 
 
 ### What is recorded
 
-| Action                       | Category     | Recorded by                                      |
-| ---------------------------- | ------------ | ------------------------------------------------ |
-| `landing.updated`            | `content`    | `/admin/landing`, text clipped to 2,000          |
-| `member.updated`             | `data`       | profile edit, the changed fields only            |
-| `member.email-changed`       | `authz`      | sign-in email change, one row per group          |
-| `member.email-reverted`      | `authz`      | its undo link, one row per group                 |
-| `member.username-released`   | `data`       | an admin releasing a retired username            |
-| `member.github-connected`    | `authz`      | GitHub linking, the login in `after`             |
-| `member.github-reconnected`  | `authz`      | GitHub linking, old and new login                |
-| `member.github-disconnected` | `authz`      | GitHub linking, the login in `before`            |
-| `member.avatar-replaced`     | `data`       | a photo upload, by the member or an admin        |
-| `member.avatar-removed`      | `data`       | a photo removal, by the member or an admin       |
-| `member.deleted`             | `membership` | profile deletion, target id is the member's id   |
-| `request.submitted`          | `membership` | `/request`, with the submitted values            |
-| `request.approved`           | `authz`      | `/admin/requests`, target id is the request's id |
-| `request.denied`             | `authz`      | `/admin/requests`, with the reason if given      |
+| Action                                | Category     | Recorded by                                                |
+| ------------------------------------- | ------------ | ---------------------------------------------------------- |
+| `landing.updated`                     | `content`    | `/admin/landing`, text clipped to 2,000                    |
+| `member.updated`                      | `data`       | profile edit, the changed fields only                      |
+| `member.email-changed`                | `authz`      | sign-in email change, one row per group                    |
+| `member.email-reverted`               | `authz`      | its undo link, one row per group                           |
+| `member.username-released`            | `data`       | an admin releasing a retired username                      |
+| `member.github-connected`             | `authz`      | GitHub linking, the login in `after`                       |
+| `member.github-reconnected`           | `authz`      | GitHub linking, old and new login                          |
+| `member.github-disconnected`          | `authz`      | GitHub linking, the login in `before`                      |
+| `member.avatar-replaced`              | `data`       | a photo upload, by the member or an admin                  |
+| `member.avatar-removed`               | `data`       | a photo removal, by the member or an admin                 |
+| `member.deleted`                      | `membership` | profile deletion, target id is the member's id             |
+| `request.submitted`                   | `membership` | `/request`, with the submitted values                      |
+| `request.approved`                    | `authz`      | `/admin/requests`, target id is the request's id           |
+| `request.denied`                      | `authz`      | `/admin/requests`, with the reason if given                |
+| `repo-access.invited`                 | `authz`      | repo access, an invitation sent                            |
+| `repo-access.accepted`                | `authz`      | repo access, an acceptance seen                            |
+| `repo-access.revoked`                 | `authz`      | repo access, a collaborator removed or invitation canceled |
+| `repo-access.revoke-skipped`          | `authz`      | repo access, access someone else raised since              |
+| `repo-access.invite-hit-collaborator` | `authz`      | repo access, GitHub found the invitee already on the repo  |
+| `repo-access.sync-failed`             | `authz`      | repo access, a run that failed, with the reason            |
 
 A new subsystem adds an action string, never a column. `category` exists only to choose a retention window.
 

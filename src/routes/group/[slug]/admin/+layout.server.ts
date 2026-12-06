@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { REPO_ACCESS } from '$lib/server/repo-access';
 import type { LayoutServerLoad } from './$types';
 
 // Group-admin gate. Hooks already require a signed-in user on /group/*/admin; the
@@ -11,7 +12,7 @@ import type { LayoutServerLoad } from './$types';
 // group/[slug]/+error.svelte, which names the signed-in identity and offers
 // sign-out as a choice for the person who really is in the wrong account.
 export const load: LayoutServerLoad = async ({ parent }) => {
-	const { isGroupAdmin } = await parent();
+	const { isGroupAdmin, group } = await parent();
 	if (!isGroupAdmin) throw error(403, 'Group admins only');
-	return {};
+	return { repoAccess: !!REPO_ACCESS && REPO_ACCESS.group === group?.slug };
 };

@@ -58,6 +58,8 @@ const { loadExportMembers, memberCsv } = await import('./member-export');
 const { applyImportPlan, previewImport } = await import('./member-import');
 
 const ACTOR = { actorSubject: 'email:ada@example.org', actorEmail: 'ada@example.org' };
+const ADA = { subject: 'email:ada@example.org', email: 'ada@example.org' };
+const BOB = { subject: 'email:bob@example.org', email: 'bob@example.org' };
 let group = { id: '', slug: 'github-link-test' };
 let other = { id: '', slug: 'github-link-other' };
 let ada = '';
@@ -145,17 +147,17 @@ test(
 	opts,
 	async () => {
 		const account = { id: '583231', login: 'OctoCat' };
-		assert.equal(await linkGithub({ group, memberId: ada, account, actor: ACTOR }), 'linked');
+		assert.equal(await linkGithub({ group, memberId: ada, owner: ADA, account, actor: ACTOR }), 'linked');
 		assert.deepEqual(await columns(ada), { github_user_id: '583231', github_login: 'OctoCat' });
 		assert.equal(await readGithubLogin(ada), 'OctoCat');
 
-		assert.equal(await linkGithub({ group, memberId: bob, account, actor: ACTOR }), 'taken');
+		assert.equal(await linkGithub({ group, memberId: bob, owner: BOB, account, actor: ACTOR }), 'taken');
 		assert.deepEqual(await columns(bob), { github_user_id: null, github_login: null });
 
-		assert.equal(await unlinkGithub({ group, memberId: ada, actor: ACTOR }), true);
+		assert.equal(await unlinkGithub({ group, memberId: ada, owner: ADA, actor: ACTOR }), true);
 		assert.deepEqual(await columns(ada), { github_user_id: null, github_login: null });
 		assert.equal(await readGithubLogin(ada), null);
-		assert.equal(await unlinkGithub({ group, memberId: ada, actor: ACTOR }), false);
+		assert.equal(await unlinkGithub({ group, memberId: ada, owner: ADA, actor: ACTOR }), false);
 
 		const { rows } = await pool!.query(
 			`SELECT action, before, after, meta FROM audit_event WHERE group_id = $1 ORDER BY id`,
@@ -178,11 +180,38 @@ test(
 	}
 );
 
+test(
+	'pg R4 R5: link and disconnect decide ownership on the locked row, so a moved or removed row refuses and changes nothing',
+	opts,
+	async () => {
+		await linkGithub({ group, memberId: ada, owner: ADA, account: { id: '5', login: 'kept' }, actor: ACTOR });
+		await pool!.query('DELETE FROM audit_event WHERE group_id = $1', [group.id]);
+		await pool!.query(
+			`UPDATE member SET email = 'moved@example.org', ident_subject = 'email:moved@example.org' WHERE id = $1`,
+			[ada]
+		);
+		const account = { id: '6', login: 'stale' };
+		assert.equal(await linkGithub({ group, memberId: ada, owner: ADA, account, actor: ACTOR }), 'not-yours');
+		assert.equal(await unlinkGithub({ group, memberId: ada, owner: ADA, actor: ACTOR }), 'not-yours');
+		assert.deepEqual(await columns(ada), { github_user_id: '5', github_login: 'kept' });
+
+		await pool!.query(`UPDATE member SET status = 'removed' WHERE id = $1`, [bob]);
+		assert.equal(await linkGithub({ group, memberId: bob, owner: BOB, account, actor: ACTOR }), 'not-yours');
+		assert.deepEqual(await columns(bob), { github_user_id: null, github_login: null });
+
+		const { rows } = await pool!.query(
+			`SELECT count(*)::int AS n FROM audit_event WHERE group_id = $1`,
+			[group.id]
+		);
+		assert.equal(rows[0].n, 0);
+	}
+);
+
 test('pg R4: two members finishing with one account at once leave one link', opts, async () => {
 	const account = { id: '77', login: 'race' };
 	const outcomes = await Promise.all([
-		linkGithub({ group, memberId: ada, account, actor: ACTOR }),
-		linkGithub({ group, memberId: bob, account, actor: ACTOR })
+		linkGithub({ group, memberId: ada, owner: ADA, account, actor: ACTOR }),
+		linkGithub({ group, memberId: bob, owner: BOB, account, actor: ACTOR })
 	]);
 	assert.deepEqual(outcomes.sort(), ['linked', 'taken']);
 	const { rows } = await pool!.query(
@@ -193,7 +222,7 @@ test('pg R4: two members finishing with one account at once leave one link', opt
 });
 
 test('pg R7: a purge leaves no GitHub link behind', opts, async () => {
-	await linkGithub({ group, memberId: ada, account: { id: '4242', login: 'gone' }, actor: ACTOR });
+	await linkGithub({ group, memberId: ada, owner: ADA, account: { id: '4242', login: 'gone' }, actor: ACTOR });
 	assert.equal(await hardPurgeMember(group, ada, ACTOR), true);
 	const { rows } = await pool!.query(
 		`SELECT count(*)::int AS n FROM member WHERE github_user_id = 4242 OR github_login = 'gone'`
@@ -203,6 +232,7 @@ test('pg R7: a purge leaves no GitHub link behind', opts, async () => {
 		await linkGithub({
 			group,
 			memberId: bob,
+			owner: BOB,
 			account: { id: '4242', login: 'gone' },
 			actor: ACTOR
 		}),
@@ -230,7 +260,7 @@ test(
 	'pg R7: the export carries github_login and the import never sets either column',
 	opts,
 	async () => {
-		await linkGithub({ group, memberId: ada, account: { id: '1', login: 'ada-gh' }, actor: ACTOR });
+		await linkGithub({ group, memberId: ada, owner: ADA, account: { id: '1', login: 'ada-gh' }, actor: ACTOR });
 		const variant = { includePrivate: true, includeRemoved: true };
 		const csv = memberCsv(await loadExportMembers(pool!, group.id, variant), variant);
 		assert.match(csv, /GitHub \(linked\)/);

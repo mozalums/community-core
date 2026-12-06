@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
 import { resolve } from 'node:path';
 import { mock, test } from 'node:test';
@@ -97,4 +98,10 @@ test('R1: the check binds only where the skin turns the feature on', () => {
 		clientId: 'a',
 		clientSecret: 'b'
 	});
+});
+
+test('F1 review R1: per-member callbacks document the required wildcard setting', () => {
+  const section = readFileSync('docs/features.md', 'utf8').split('## GitHub linking')[1].split('\n## ')[0];
+  assert.match(section, /wildcard matching/i,
+    'registering only the origin does not authorize descendant callbacks unless wildcard matching is enabled');
 });

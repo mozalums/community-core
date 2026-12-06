@@ -747,26 +747,66 @@ export async function setUsernameIn(
 	return true;
 }
 
+// The one rule for "this row is the signed-in member's own": its bound subject,
+// or its address compared case-insensitively. members.ts canEditMember applies
+// it to a row read earlier; the GitHub writes below apply it under the lock.
+export function ownsMemberRow(
+	row: { identSubject: string | null; email: string | null },
+	user: { subject: string; email: string } | null | undefined
+): boolean {
+	if (!user) return false;
+	if (row.identSubject && row.identSubject === user.subject) return true;
+	return !!(row.email && user.email && row.email.toLowerCase() === user.email.toLowerCase());
+}
+
 // The GitHub account a member proved is theirs (github-link.ts). Under the
 // group lock, so a link cannot land on a row a purge or an import holds. The
 // audit rows carry the login and nothing GitHub issued.
-export type GithubLinkInput = { group: GroupRef; memberId: string; actor: Actor };
+//
+// Ownership is decided again here, on the locked row, because the caller's
+// check ran before the GitHub round trip: an email change or revert can move
+// the row to another identity in between, and a check taken before the lock
+// has the same gap.
+export type GithubLinkInput = {
+	group: GroupRef;
+	memberId: string;
+	owner: { subject: string; email: string };
+	actor: Actor;
+};
+
+async function lockOwnedRow(
+	client: Client,
+	r: GithubLinkInput
+): Promise<{ github_login: string | null } | 'not-yours'> {
+	await client.query(GROUP_LOCK_SQL, [r.group.id]);
+	const { rows } = await client.query<{
+		github_login: string | null;
+		ident_subject: string | null;
+		email: string | null;
+	}>(
+		`SELECT github_login, ident_subject, email FROM member
+		  WHERE group_id = $1 AND id = $2 AND status = 'active' FOR UPDATE`,
+		[r.group.id, r.memberId]
+	);
+	const row = rows[0];
+	if (!row || !ownsMemberRow({ identSubject: row.ident_subject, email: row.email }, r.owner)) {
+		return 'not-yours';
+	}
+	return row;
+}
 
 export async function linkGithubIn(
 	client: Client,
 	r: GithubLinkInput & { account: { id: string; login: string } }
-): Promise<'linked' | 'taken'> {
-	await client.query(GROUP_LOCK_SQL, [r.group.id]);
-	const { rows } = await client.query<{ github_login: string | null }>(
-		`SELECT github_login FROM member WHERE group_id = $1 AND id = $2 FOR UPDATE`,
-		[r.group.id, r.memberId]
-	);
+): Promise<'linked' | 'taken' | 'not-yours'> {
+	const row = await lockOwnedRow(client, r);
+	if (row === 'not-yours') return row;
 	const taken = await client.query(
 		`SELECT 1 FROM member WHERE group_id = $1 AND github_user_id = $2 AND id <> $3`,
 		[r.group.id, r.account.id, r.memberId]
 	);
-	if (!rows[0] || taken.rowCount) return 'taken';
-	const before = rows[0].github_login;
+	if (taken.rowCount) return 'taken';
+	const before = row.github_login;
 	await client.query(
 		`UPDATE member SET github_user_id = $3, github_login = $4 WHERE group_id = $1 AND id = $2`,
 		[r.group.id, r.memberId, r.account.id, r.account.login]
@@ -784,14 +824,13 @@ export async function linkGithubIn(
 	return 'linked';
 }
 
-export async function unlinkGithubIn(client: Client, r: GithubLinkInput): Promise<boolean> {
-	await client.query(GROUP_LOCK_SQL, [r.group.id]);
-	const { rows } = await client.query<{ github_login: string }>(
-		`SELECT github_login FROM member
-		  WHERE group_id = $1 AND id = $2 AND github_user_id IS NOT NULL FOR UPDATE`,
-		[r.group.id, r.memberId]
-	);
-	if (!rows[0]) return false;
+export async function unlinkGithubIn(
+	client: Client,
+	r: GithubLinkInput
+): Promise<boolean | 'not-yours'> {
+	const row = await lockOwnedRow(client, r);
+	if (row === 'not-yours') return row;
+	if (row.github_login === null) return false;
 	await client.query(
 		`UPDATE member SET github_user_id = NULL, github_login = NULL WHERE group_id = $1 AND id = $2`,
 		[r.group.id, r.memberId]
@@ -803,7 +842,7 @@ export async function unlinkGithubIn(client: Client, r: GithubLinkInput): Promis
 		groupId: r.group.id,
 		groupSlug: r.group.slug,
 		targetId: r.memberId,
-		before: { githubLogin: rows[0].github_login },
+		before: { githubLogin: row.github_login },
 		after: null
 	});
 	return true;

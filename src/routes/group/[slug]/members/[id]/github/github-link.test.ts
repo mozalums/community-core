@@ -89,20 +89,19 @@ function run(text: string, values: unknown[] = []) {
 			? { rows: [{ github_login: r.github_login }], rowCount: 1 }
 			: { rows: [], rowCount: 0 };
 	}
-	if (
-		/SELECT github_login FROM member\s+WHERE group_id = \$1 AND id = \$2 AND github_user_id IS NOT NULL FOR UPDATE/.test(
-			text
-		)
-	) {
-		const r = rows[v[1]];
-		return r?.github_user_id
-			? { rows: [{ github_login: r.github_login }], rowCount: 1 }
-			: { rows: [], rowCount: 0 };
-	}
-	if (/SELECT github_login FROM member WHERE group_id = \$1 AND id = \$2 FOR UPDATE/.test(text)) {
-		const r = rows[v[1]];
-		return r
-			? { rows: [{ github_login: r.github_login }], rowCount: 1 }
+	if (/SELECT github_login, ident_subject, email FROM member[\s\S]*status = 'active' FOR UPDATE/.test(text)) {
+		const m = MEMBERS[v[1]];
+		return m
+			? {
+					rows: [
+						{
+							github_login: rows[v[1]]?.github_login ?? null,
+							ident_subject: m.identSubject,
+							email: m.email
+						}
+					],
+					rowCount: 1
+				}
 			: { rows: [], rowCount: 0 };
 	}
 	if (
@@ -629,4 +628,27 @@ test('R6: a github link that does not match renders as it does today', async () 
 		});
 		assert.doesNotMatch(html, /verified/i, String(linked));
 	}
+});
+
+
+test('F1 review R4: a guest callback reaches its plain refusal through the hooks', async () => {
+  mock.module('$lib/server/schema', { namedExports: { ensureSchema: async () => {} } });
+  mock.module('$lib/server/audit', { namedExports: { startAuditPruner: () => {} } });
+  const { handle } = await import(source('src/hooks.server.ts'));
+  const { with_request_store } = await import(source('node_modules/@sveltejs/kit/src/exports/internal/server.js'));
+  const path = `/group/example/members/${ADA_ID}/github/callback?code=c&state=s`;
+  const e = event(ADA_ID, null, path, jar()) as unknown as Record<string, unknown>;
+  e.request = new Request(`${ORIGIN}${path}`);
+  e.route = { id: '/group/[slug]/members/[id]/github/callback' };
+  const trace = { tracing: { record_span: ({ fn }: { fn: (s: object) => unknown }) => fn({}) } };
+  const before = state();
+  const result = await outcome(() => with_request_store({ event: e, state: trace } as never, () =>
+    handle({ event: e, resolve: async () => {
+      const data = await callbackRoute.load(e as never);
+      return new Response(render(CallbackPage, { props: { data } as never }).body);
+    }} as never)
+  ));
+  assert.ok(result instanceof Response, `callback did not render: ${JSON.stringify(result)}`);
+  assert.ok((await result.text()).includes(REFUSALS['not-yours']));
+  assert.deepEqual(state(), before);
 });

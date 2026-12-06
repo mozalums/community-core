@@ -24,10 +24,6 @@ import type { PageServerLoad } from './$types';
 // and renders its sentence here; only a stored link redirects.
 export const load: PageServerLoad = async ({ params, locals, url, cookies }) => {
 	if (!GITHUB_LINK_ENABLED) throw error(404, 'Not found');
-	const group = await getGroupBySlug(params.slug);
-	if (!group) throw error(404, 'No such community');
-	const member = await getMemberById(group.id, params.id);
-	if (!member) throw error(404, 'No such member');
 
 	// Single-use whatever happens next, so a refused attempt cannot be retried
 	// from the same state.
@@ -35,14 +31,28 @@ export const load: PageServerLoad = async ({ params, locals, url, cookies }) => 
 	const flow = parseFlow(cookies.get(cookie.name));
 	cookies.delete(cookie.name, { path: cookie.options.path });
 
+	// The hooks and the members layout let a guest through to this one page, so
+	// a session that ended while the member was on GitHub gets this sentence
+	// rather than a login bounce that drops the code. A guest learns nothing
+	// about the group or the row: the refusal comes before either lookup.
+	const user = locals.user;
+	if (!user) {
+		log.warn('github.link.refused', { reason: 'not-yours' satisfies Refusal });
+		return { refusal: REFUSALS['not-yours'], editHref: null };
+	}
+
+	const group = await getGroupBySlug(params.slug);
+	if (!group) throw error(404, 'No such community');
+	const member = await getMemberById(group.id, params.id);
+	if (!member) throw error(404, 'No such member');
+
 	const editHref = `${groupBase(url.pathname, params.slug)}/members/${memberRef(member)}/edit`;
 	const refuse = (reason: Refusal) => {
 		log.warn('github.link.refused', { groupId: group.id, memberId: member.id, reason });
 		return { refusal: REFUSALS[reason], editHref: reason === 'not-yours' ? null : editHref };
 	};
 
-	const user = locals.user;
-	if (!user || !canEditMember(member, user, false)) return refuse('not-yours');
+	if (!canEditMember(member, user, false)) return refuse('not-yours');
 	if (
 		!stateMatches(flow, url.searchParams.get('state')) ||
 		flow!.memberId !== member.id ||
@@ -62,11 +72,14 @@ export const load: PageServerLoad = async ({ params, locals, url, cookies }) => 
 		`${url.origin}${url.pathname}`
 	);
 	if (typeof account === 'string') return refuse(account);
-	if (
-		(await linkGithub({ group, memberId: member.id, account, actor: actorOf(user) })) === 'taken'
-	) {
-		return refuse('taken');
-	}
+	const linked = await linkGithub({
+		group,
+		memberId: member.id,
+		owner: user,
+		account,
+		actor: actorOf(user)
+	});
+	if (linked !== 'linked') return refuse(linked);
 	log.info('github.link.connected', { groupId: group.id, memberId: member.id });
 	throw redirect(303, safeLocalPath(flow!.returnTo, editHref));
 };

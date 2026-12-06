@@ -56,7 +56,7 @@ export function assertGithubLinkConfig(
 export const FLOW_TTL_SECONDS = 10 * 60;
 export function flowCookie(isDev: boolean) {
 	return {
-		name: isDev ? 'github_link_flow' : '__Host-github_link_flow',
+		name: (isDev ? 'github_link_flow' : '__Host-github_link_flow') as string,
 		options: {
 			path: '/',
 			httpOnly: true,

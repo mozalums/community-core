@@ -18,7 +18,7 @@ const UNIQUE_VIOLATION = '23505';
 
 export async function linkGithub(
 	input: GithubLinkInput & { account: GithubAccount }
-): Promise<'linked' | 'taken'> {
+): Promise<'linked' | 'taken' | 'not-yours'> {
 	try {
 		return await withTransaction((client) => linkGithubIn(client, input));
 	} catch (e) {
@@ -28,6 +28,6 @@ export async function linkGithub(
 	}
 }
 
-export function unlinkGithub(input: GithubLinkInput): Promise<boolean> {
+export function unlinkGithub(input: GithubLinkInput): Promise<boolean | 'not-yours'> {
 	return withTransaction((client) => unlinkGithubIn(client, input));
 }

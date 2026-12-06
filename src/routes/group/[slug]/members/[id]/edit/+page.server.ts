@@ -204,10 +204,16 @@ export const actions: Actions = {
 	disconnectGithub: async ({ params, locals, url }) => {
 		if (!GITHUB_LINK_ENABLED) throw error(404, 'Not found');
 		const { group, member } = await resolveEditable(params, locals, url);
-		if (!canEditMember(member, locals.user ?? null, false)) {
-			throw error(403, 'Only the member can disconnect their GitHub account');
-		}
-		await unlinkGithub({ group, memberId: member.id, actor: actorOf(locals.user) });
+		const user = locals.user;
+		const denied = () => error(403, 'Only the member can disconnect their GitHub account');
+		if (!user || !canEditMember(member, user, false)) throw denied();
+		const unlinked = await unlinkGithub({
+			group,
+			memberId: member.id,
+			owner: user,
+			actor: actorOf(user)
+		});
+		if (unlinked === 'not-yours') throw denied();
 		log.info('github.link.disconnected', { groupId: group.id, memberId: member.id });
 		return { githubDisconnected: true };
 	},

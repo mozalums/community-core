@@ -2,6 +2,7 @@ import { query } from '$lib/server/postgres';
 import type { AuditEntry } from '$lib/server/audit-core';
 import { log } from '$lib/server/log';
 import { bindSubject } from '$lib/server/member-write';
+import { ownsMemberRow } from '$lib/server/member-write-core';
 import { emailMd5, ensureAvatarRows } from '$lib/server/avatars';
 import { isUuid } from '$lib/group-nav';
 import {
@@ -205,13 +206,7 @@ export function canEditMember(
 	user: { subject: string; email: string } | null | undefined,
 	isAdmin: boolean
 ): boolean {
-	if (isAdmin) return true;
-	if (!user) return false;
-	if (member.identSubject && member.identSubject === user.subject) return true;
-	if (member.email && user.email && member.email.toLowerCase() === user.email.toLowerCase()) {
-		return true;
-	}
-	return false;
+	return isAdmin || ownsMemberRow(member, user);
 }
 
 // Single active member, scoped to the group, by the `[id]` segment of a profile

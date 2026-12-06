@@ -15,9 +15,13 @@ import type { LayoutServerLoad } from './$types';
 // member, and a plain form POST whose cleanup failed renders this layout next.
 // Sending them to the request form would hide that failure, so a removal still
 // pending for this id sends its subject to the page that finishes it.
-export const load: LayoutServerLoad = async ({ parent, params, url, locals }) => {
+//
+// The other: a guest on the GitHub callback, which the hooks let through so
+// the callback can refuse them in a sentence (it reads no member data first).
+export const load: LayoutServerLoad = async ({ parent, params, url, locals, route }) => {
 	const { member, isGroupAdmin } = await parent();
 	if (member || isGroupAdmin) return {};
+	if (!locals.user && route.id === '/group/[slug]/members/[id]/github/callback') return {};
 	const base = groupBase(url.pathname, params.slug);
 	const group = 'id' in params && params.id ? await getGroupBySlug(params.slug) : null;
 	if (group && (await pendingRemovalFor(group, params.id as string, locals.user ?? null))) {

@@ -218,10 +218,8 @@ function denyResponse(path: string, status: 401 | 403): Response {
 // it does, before any handler runs. Returned rather than thrown, so the response still passes
 // back through noStoreGated and securityHeaders.
 const PASSKEY_ROUTES = new Set(['/(auth)/auth/passkey', '/group/[slug]/members/[id]/passkeys']);
-const GITHUB_LINK_ROUTES = new Set([
-	'/group/[slug]/members/[id]/github/connect',
-	'/group/[slug]/members/[id]/github/callback'
-]);
+const GITHUB_CALLBACK_ROUTE = '/group/[slug]/members/[id]/github/callback';
+const GITHUB_LINK_ROUTES = new Set(['/group/[slug]/members/[id]/github/connect', GITHUB_CALLBACK_ROUTE]);
 
 function featureOff(method: string): Response {
 	return new Response(method === 'HEAD' ? null : 'Not found', {
@@ -237,7 +235,11 @@ const authorization: Handle = async ({ event, resolve }) => {
 		return featureOff(event.request.method);
 	}
 	const rule = AUTH_RULES.find((r) => r.match(routeId));
-	if (rule && !event.locals.user) {
+	// A guest on the GitHub callback is a member whose session ended while they
+	// were on GitHub. The callback refuses them in a sentence before reading
+	// anything; a login bounce would drop the code and say nothing.
+	const guestCallback = GITHUB_LINK_ENABLED && routeId === GITHUB_CALLBACK_ROUTE;
+	if (rule && !event.locals.user && !guestCallback) {
 		// The clean URL the visitor actually sees, not the route id.
 		const path = event.url.pathname;
 		// Admin surfaces: bounce guests to the homepage login modal with the

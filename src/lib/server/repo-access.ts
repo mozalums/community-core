@@ -65,8 +65,16 @@ const GRANTABLE_ROLES = new Set(['read', 'pull', 'triage']);
 
 export type GrantState = 'invited' | 'granted';
 // `unconfirmed` marks a row written before an invite whose answer never
-// proved whether it landed: the invite audit is still owed.
-export type Grant = { id: string; login: string; state: GrantState; unconfirmed?: boolean };
+// proved whether it landed: the invite audit is still owed. `revoked` marks a
+// row whose revoke GitHub completed and whose audit is written, but whose
+// deletion has not committed: only the ledger cleanup is left.
+export type Grant = {
+	id: string;
+	login: string;
+	state: GrantState;
+	unconfirmed?: boolean;
+	revoked?: boolean;
+};
 export type Linked = { memberId: string; id: string; login: string | null };
 
 export type SyncResult = {
@@ -89,6 +97,11 @@ export interface RepoAccessTx {
 	confirmInvite(id: string, login: string, audit: AuditEntry): Promise<void>;
 	markGranted(id: string, login: string, audit: AuditEntry): Promise<void>;
 	drop(id: string, audit: AuditEntry | null): Promise<void>;
+	// Records a completed revoke when the transaction that deletes its row
+	// failed: the audit and a mark on the row commit together, so a later run
+	// only deletes the row and never audits the revoke again. A store without
+	// it cannot keep that audit through a failed deletion.
+	markRevoked?(id: string, audit: AuditEntry): Promise<void>;
 	finish(
 		outcome: SyncResult['outcome'],
 		detail: string | null,
@@ -250,10 +263,16 @@ async function reconcile(
 	// Revokes wait until every read of GitHub this run made has succeeded, and
 	// none happen once GitHub has said to stop making requests. An invitation
 	// cap (a 422) stops invites only: revokes are not invitations.
+	// The limit is the run's, not the handler's that saw it: stopped() runs
+	// before any database cleanup of the refused call, so a cleanup that fails
+	// cannot replace the limit with its own error and let the next invite go.
 	let readFailed = false;
 	let rateLimited = false;
+	let stopSignal: RepoCallError | null = null;
 	const stopped = (e: unknown) => {
+		if (e === stopSignal) return true;
 		if (e instanceof RepoCallError && e.limited) {
+			stopSignal = e;
 			if (e.status !== 422) rateLimited = true;
 			result.outcome = 'limited';
 			result.detail = describe(e);
@@ -284,6 +303,32 @@ async function reconcile(
 
 	const failures: string[] = [];
 
+	// GitHub has made a change, so its audit must outlive the transaction meant
+	// to record it. When that transaction rolls back, `fallback` records the
+	// completion on its own; when the database refuses that too, the loss is
+	// logged with the account. The run still fails on the first error.
+	const completed = async (
+		meta: Record<string, unknown>,
+		record: () => Promise<void>,
+		fallback: (() => Promise<void>) | undefined = record
+	) => {
+		try {
+			await record();
+		} catch (e) {
+			try {
+				if (!fallback) throw new Error('the store cannot record a completion on its own');
+				await fallback();
+			} catch (again) {
+				log.error('repo-access.completion-unrecorded', {
+					repo: cfg.repo,
+					...meta,
+					error: again as Error
+				});
+			}
+			throw e;
+		}
+	};
+
 	// After an invite whose answer proved nothing: if the invitation is there,
 	// record it and its audit now. A failed read leaves the row unconfirmed for
 	// the next run, which checks again, and counts against this run's revokes.
@@ -298,10 +343,12 @@ async function reconcile(
 			return;
 		}
 		if (!found) return;
-		await tx.confirmInvite(
-			id,
-			found.login,
-			invitedEntry(id, found.login, { recovered: true, ...(resent ? { resent: true } : {}) })
+		const audit = invitedEntry(id, found.login, {
+			recovered: true,
+			...(resent ? { resent: true } : {})
+		});
+		await completed({ action: 'invited', githubUserId: id }, () =>
+			tx.confirmInvite(id, found.login, audit)
 		);
 		result.invited.push(found.login);
 	};
@@ -324,7 +371,10 @@ async function reconcile(
 			login: invitee.login,
 			canceled
 		};
-		await tx.drop(wanted, entry('repo-access.invite-misdirected', meta));
+		const audit = entry('repo-access.invite-misdirected', meta);
+		await completed({ action: 'invite-misdirected', githubUserId: wanted }, () =>
+			tx.drop(wanted, audit)
+		);
 		log.error('repo-access.invite-misdirected', { repo: cfg.repo, ...meta });
 		failures.push(
 			`invite ${invitee.login}: GitHub invited id ${invitee.id}, not ${wanted}; ` +
@@ -332,13 +382,22 @@ async function reconcile(
 		);
 	};
 
+	// Revokes already audited by a run whose row deletion rolled back. Whoever
+	// holds access now got it from someone else, or gets it from the invite
+	// below as a new grant.
+	for (const g of grants) if (g.revoked) await tx.drop(g.id, null);
+	grants = grants.filter((g) => !g.revoked);
+
 	// An invite whose answer was lost: GitHub now shows it landed, so the audit
 	// it never got is written once, here.
 	for (const g of grants) {
 		if (!g.unconfirmed) continue;
 		const seen = collab.get(g.id) ?? pending.get(g.id) ?? expired.get(g.id);
 		if (!seen) continue;
-		await tx.confirmInvite(g.id, seen.login, invitedEntry(g.id, seen.login, { recovered: true }));
+		const audit = invitedEntry(g.id, seen.login, { recovered: true });
+		await completed({ action: 'invited', githubUserId: g.id }, () =>
+			tx.confirmInvite(g.id, seen.login, audit)
+		);
 		g.unconfirmed = false;
 		result.invited.push(seen.login);
 	}
@@ -361,7 +420,7 @@ async function reconcile(
 		.filter((l) => !collab.has(l.id) && !pending.has(l.id) && !org.has(l.id))
 		.sort((a, b) => Number(a.id) - Number(b.id));
 	for (const l of toInvite) {
-		if (result.outcome === 'limited') break;
+		if (stopSignal) break;
 		try {
 			// By id, not the stored login: a login can be renamed and then taken by
 			// someone else, and the invite is by login.
@@ -391,20 +450,30 @@ async function reconcile(
 			try {
 				answer = await gh.invite(user.login, cfg.permission);
 			} catch (e) {
+				stopped(e);
 				// Only a 4xx proves GitHub refused it. No answer, or a 5xx, may mean
 				// it landed: the row stays, and if a fresh read shows the invitation
 				// it is recorded now, otherwise by whichever run next sees it.
-				if (e instanceof RepoCallError && e.status !== null && e.status < 500) {
-					await tx.drop(l.id, null);
-				} else {
-					await recoverInvite(l.id, stale !== undefined);
+				try {
+					if (e instanceof RepoCallError && e.status !== null && e.status < 500) {
+						await tx.drop(l.id, null);
+					} else {
+						await recoverInvite(l.id, stale !== undefined);
+					}
+				} catch (cleanup) {
+					failures.push(
+						`invite ${user.login}: recording GitHub's answer failed: ${describe(cleanup)}`
+					);
 				}
 				throw e;
 			}
 			if (answer.kind === 'existing') {
-				await tx.drop(
-					l.id,
-					entry('repo-access.invite-hit-collaborator', { githubUserId: l.id, login: user.login })
+				const audit = entry('repo-access.invite-hit-collaborator', {
+					githubUserId: l.id,
+					login: user.login
+				});
+				await completed({ action: 'invite-hit-collaborator', githubUserId: l.id }, () =>
+					tx.drop(l.id, audit)
 				);
 				failures.push(`invite ${user.login}: already a collaborator`);
 				continue;
@@ -418,10 +487,9 @@ async function reconcile(
 				await misdirected(l.id, answer.invitee, answer.invitationId);
 				continue;
 			}
-			await tx.confirmInvite(
-				l.id,
-				user.login,
-				invitedEntry(l.id, user.login, stale ? { resent: true } : {})
+			const audit = invitedEntry(l.id, user.login, stale ? { resent: true } : {});
+			await completed({ action: 'invited', githubUserId: l.id }, () =>
+				tx.confirmInvite(l.id, user.login, audit)
 			);
 			result.invited.push(user.login);
 		} catch (e) {
@@ -459,7 +527,12 @@ async function reconcile(
 				failures.push(`revoke ${login}: ${describe(e)}`);
 				continue;
 			}
-			await tx.drop(g.id, entry('repo-access.revoked', { githubUserId: g.id, login }));
+			const audit = entry('repo-access.revoked', { githubUserId: g.id, login });
+			await completed(
+				{ action: 'revoked', githubUserId: g.id, login },
+				() => tx.drop(g.id, audit),
+				tx.markRevoked && (() => tx.markRevoked!(g.id, audit))
+			);
 			result.revoked.push(login);
 		}
 	}
@@ -545,17 +618,22 @@ function pgTx(client: Client): RepoAccessTx {
 				state: GrantState;
 				repo: string;
 				unconfirmed: boolean;
+				revoked: boolean;
 			}>(
-				`SELECT github_user_id::text AS uid, login, state, repo, invited_at IS NULL AS unconfirmed
+				`SELECT github_user_id::text AS uid, login, state, repo, invited_at IS NULL AS unconfirmed,
+				        revoked_at IS NOT NULL AS revoked
 				   FROM repo_grant ORDER BY github_user_id`
 			);
-			const foreign = [...new Set(rows.filter((r) => !sameRepo(r.repo, repo)).map((r) => r.repo))];
+			const foreign = [
+				...new Set(rows.filter((r) => !r.revoked && !sameRepo(r.repo, repo)).map((r) => r.repo))
+			];
 			if (foreign.length) throw new ForeignGrantsError(foreign);
 			return rows.map((r) => ({
 				id: r.uid,
 				login: r.login,
 				state: r.state,
-				...(r.unconfirmed ? { unconfirmed: true } : {})
+				...(r.unconfirmed ? { unconfirmed: true } : {}),
+				...(r.revoked ? { revoked: true } : {})
 			}));
 		},
 		async refreshLogins(users) {
@@ -574,7 +652,7 @@ function pgTx(client: Client): RepoAccessTx {
 				 VALUES ($1, $2, 'invited', $3, NULL)
 				 ON CONFLICT (github_user_id) DO UPDATE
 				   SET login = EXCLUDED.login, state = 'invited', repo = EXCLUDED.repo,
-				       invited_at = NULL, granted_at = NULL`,
+				       invited_at = NULL, granted_at = NULL, revoked_at = NULL`,
 				[id, login, repo],
 				null
 			),
@@ -592,6 +670,8 @@ function pgTx(client: Client): RepoAccessTx {
 				audit
 			),
 		drop: (id, audit) => audited(`DELETE FROM repo_grant WHERE github_user_id = $1`, [id], audit),
+		markRevoked: (id, audit) =>
+			audited(`UPDATE repo_grant SET revoked_at = now() WHERE github_user_id = $1`, [id], audit),
 		finish: (outcome, detail, audit) =>
 			audited(
 				`INSERT INTO repo_sync (id, ran_at, outcome, detail) VALUES (true, now(), $1, $2)
@@ -728,7 +808,7 @@ export async function grantStateFor(
 	const { query } = await pg();
 	const { rows } = await query<{ state: GrantState }>(
 		`SELECT g.state FROM repo_grant g JOIN member m ON m.github_user_id = g.github_user_id
-		  WHERE m.id = $1 AND lower(g.repo) = lower($2)`,
+		  WHERE m.id = $1 AND lower(g.repo) = lower($2) AND g.revoked_at IS NULL`,
 		[memberId, repo]
 	);
 	return rows[0]?.state ?? null;
@@ -753,6 +833,7 @@ export async function repoAccessOverview(
 		`SELECT m.id, coalesce(m.name, '') AS name, m.github_login AS login, g.state
 		   FROM member m LEFT JOIN repo_grant g
 		     ON g.github_user_id = m.github_user_id AND lower(g.repo) = lower($2)
+		    AND g.revoked_at IS NULL
 		  WHERE m.group_id = $1 AND m.status = 'active' AND m.github_user_id IS NOT NULL
 		  ORDER BY lower(coalesce(m.name, '')), m.id`,
 		[groupId, repo]

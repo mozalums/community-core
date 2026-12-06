@@ -154,7 +154,8 @@ test(
 				'state text NO',
 				'invited_at timestamp with time zone YES',
 				'granted_at timestamp with time zone YES',
-				'repo text NO'
+				'repo text NO',
+				'revoked_at timestamp with time zone YES'
 			]
 		);
 		await assert.rejects(
@@ -256,6 +257,39 @@ test('pg R4 R6: a failed read revokes nothing and records the failed run', opts,
 	assert.equal(rows[0].outcome, 'failed');
 	assert.match(rows[0].detail, /nothing was revoked/);
 });
+
+test(
+	'pg R6: a sent invite stays audited when its recording rolls back and it is declined',
+	opts,
+	async () => {
+		await linked(group, 'ada@example.org', 9001, 'ada');
+		let injected = false;
+		const faulty = pgRepoAccessStore({
+			connect: async () => {
+				const c = await pool!.connect();
+				return {
+					query: async (sql: string, values?: unknown[]) => {
+						if (!injected && sql.includes('SET login = $2, invited_at = now()')) {
+							injected = true;
+							return c.query('SELECT 1/0');
+						}
+						return c.query(sql, values);
+					},
+					release: () => c.release()
+				};
+			}
+		} as never);
+		const r = await syncRepoAccess({ config: CFG, store: faulty, client: client() });
+		assert.ok(injected);
+		assert.equal(r?.outcome, 'failed');
+		const invited = async () =>
+			(await audits()).filter((a) => a.action === 'repo-access.invited').length;
+		assert.equal(await invited(), 1, 'the invite GitHub made has no audit row');
+		gh.invitations = [];
+		assert.equal((await sync())?.outcome, 'ok');
+		assert.equal(await invited(), 2, 'the declined invite and the re-invite are two events');
+	}
+);
 
 test('pg R5 R8: two concurrent syncs do not overlap; the second answers busy', opts, async () => {
 	await linked(group, 'ada@example.org', 9001, 'ada');

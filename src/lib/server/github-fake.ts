@@ -4,6 +4,22 @@
 // network.
 
 import crypto from 'node:crypto';
+import pg from 'pg';
+
+// The database tests that use this fake share AUDIT_TEST_DATABASE_URL and its
+// fixtures (group slugs, member emails, every repo_grant row), and the test
+// runner runs files in parallel processes: two of them at once insert the same
+// member and delete each other's grants. Each importing process holds this
+// session lock until it exits, so those files run one at a time. The socket is
+// unref'd so holding the lock never keeps a finished process alive.
+const SHARED_FIXTURE_LOCK = 4_607_004;
+if (process.env.AUDIT_TEST_DATABASE_URL) {
+	const holder = new pg.Client({ connectionString: process.env.AUDIT_TEST_DATABASE_URL });
+	holder.on('error', () => {});
+	await holder.connect();
+	await holder.query('SELECT pg_advisory_lock($1)', [SHARED_FIXTURE_LOCK]);
+	(holder as unknown as { connection: { stream: { unref(): void } } }).connection.stream.unref();
+}
 
 export type FakeUser = { id: number; login: string };
 export type FakeInvitation = {

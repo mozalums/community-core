@@ -870,6 +870,14 @@ const SKIN_SUBJECT: Record<string, string> = {
 		"deploy/run.sh and the dev overlay finding the site's tracked dev settings through a host's SKIN_DIR"
 };
 
+// Tests that launch another test file in a child process and hand it the
+// default skin by name, which selects nothing the package command does not.
+// Only that one literal is set aside; any other selection in them still counts.
+const DEFAULT_SKIN_CHILD = new Set([
+	'src/lib/server/repo-access-db-isolation.review-probe.test.ts'
+]);
+const DEFAULT_SKIN_FOR_CHILD = /SKIN_DIR: 'skin\/default'/g;
+
 test('R7: no application test selects a skin, by environment, by directory or by reading another skin as data', () => {
 	const all = testFiles();
 	const tests = all.filter((p) => !(p in SKIN_SUBJECT));
@@ -891,7 +899,9 @@ test('R7: no application test selects a skin, by environment, by directory or by
 		/(?<!\$skin\/)skin\.yaml/.test(text) ||
 		/cpSync\(\s*['"`]skin\//.test(text);
 	assert.deepEqual(
-		tests.filter((p) => selects(read(p))),
+		tests.filter((p) =>
+			selects(DEFAULT_SKIN_CHILD.has(p) ? read(p).replace(DEFAULT_SKIN_FOR_CHILD, '') : read(p))
+		),
 		[],
 		'an application test must load the default skin'
 	);

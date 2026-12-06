@@ -12,6 +12,10 @@
 // above what this feature can grant or who belongs to the owning org: someone
 // else has given that person access since.
 //
+// Organization-owned repositories only. GitHub ignores the requested
+// permission on a personal repository and gives every collaborator write, so
+// a run against one stops before it invites or revokes anyone.
+//
 // GitHub has no create-only add and no conditional write, so that rule holds
 // against the state a run read. Runs here are serialized; a GitHub admin or
 // another integration writing between the read and the PUT is outside it. The
@@ -126,7 +130,7 @@ async function run(
 		revoked: [],
 		detail: null
 	};
-	const group = await tx.group(cfg.group);
+	let group: { id: string; slug: string } | null = null;
 	const entry = (action: string, meta: Record<string, unknown>): AuditEntry => ({
 		...actor,
 		category: 'authz',
@@ -147,8 +151,39 @@ async function run(
 		);
 		return result;
 	};
-	if (!group) return fail(`no active group "${cfg.group}"`);
+	try {
+		group = await tx.group(cfg.group);
+		if (!group) return await fail(`no active group "${cfg.group}"`);
+		return await reconcile(cfg, gh, tx, group.id, result, entry, fail);
+	} catch (e) {
+		// A database write failed and its transaction rolled back, which leaves the
+		// connection usable, so the failed run is still recorded. GitHub may hold a
+		// change whose row never committed; the next run settles it from the rows.
+		const detail =
+			`the run stopped on a database error, after ${result.invited.length} invite(s) and ` +
+			`${result.revoked.length} revoke(s) recorded; GitHub may hold one more change ` +
+			`that the next run records: ${describe(e)}`;
+		result.outcome = 'failed';
+		result.detail = detail;
+		log.error('repo-access.sync-failed', { repo: cfg.repo, detail });
+		try {
+			await tx.finish('failed', detail, entry('repo-access.sync-failed', { detail }));
+		} catch (recordError) {
+			log.error('repo-access.failure-unrecorded', { repo: cfg.repo, error: recordError as Error });
+		}
+		throw e;
+	}
+}
 
+async function reconcile(
+	cfg: RepoAccessConfig,
+	gh: RepoClient,
+	tx: RepoAccessTx,
+	groupId: string,
+	result: SyncResult,
+	entry: (action: string, meta: Record<string, unknown>) => AuditEntry,
+	fail: (detail: string, limited?: boolean) => Promise<SyncResult>
+): Promise<SyncResult> {
 	let grants: Grant[];
 	try {
 		grants = await tx.grants(cfg.repo);
@@ -157,41 +192,86 @@ async function run(
 		throw e;
 	}
 
+	const unread = (e: unknown) =>
+		fail(
+			`reading the repo's access failed, so nothing was revoked: ${describe(e)}`,
+			e instanceof RepoCallError && e.limited
+		);
+	let owner: { login: string; organization: boolean };
+	try {
+		owner = await gh.owner();
+	} catch (e) {
+		return unread(e);
+	}
+	// GitHub ignores `permission` on a personal repository and gives every
+	// collaborator write, so no invite there can stay within pull or triage.
+	if (!owner.organization) {
+		const detail =
+			`repo_access supports organization-owned repositories only, and ${owner.login} is a ` +
+			`personal account: GitHub gives every collaborator on a personal repository write ` +
+			`access, whatever permission is asked for. Nothing was invited or revoked.`;
+		result.outcome = 'failed';
+		result.detail = detail;
+		log.error('repo-access.refused', {
+			repo: cfg.repo,
+			owner: owner.login,
+			reason: 'personal-repository'
+		});
+		await tx.finish(
+			'failed',
+			detail,
+			entry('repo-access.refused', { owner: owner.login, reason: 'personal-repository', detail })
+		);
+		return result;
+	}
+
 	let collaborators, invitations, orgMembers: RepoUser[];
 	try {
-		const owner = await gh.owner();
 		[collaborators, invitations, orgMembers] = await Promise.all([
 			gh.collaborators(),
 			gh.invitations(),
-			owner.organization ? gh.orgMembers(owner.login) : Promise.resolve([])
+			gh.orgMembers(owner.login)
 		]);
 	} catch (e) {
-		const limited = e instanceof RepoCallError && e.limited;
-		return fail(
-			`reading the repo's access failed, so nothing was revoked: ${describe(e)}`,
-			limited
-		);
+		return unread(e);
 	}
 
 	const collab = new Map(collaborators.map((c) => [c.id, c]));
 	const pending = new Map(invitations.filter((i) => !i.expired).map((i) => [i.id, i]));
 	const expired = new Map(invitations.filter((i) => i.expired).map((i) => [i.id, i]));
 	const org = new Map(orgMembers.map((m) => [m.id, m]));
-	const linked = await tx.linked(group.id);
+	const linked = await tx.linked(groupId);
 	const desired = new Map(linked.map((l) => [l.id, l]));
 
 	await tx.refreshLogins(
 		[...collaborators, ...invitations, ...orgMembers].filter((u) => desired.has(u.id))
 	);
 
+	// Revokes wait until every read of GitHub this run made has succeeded, and
+	// none happen once GitHub has said to stop making requests. An invitation
+	// cap (a 422) stops invites only: revokes are not invitations.
+	let readFailed = false;
+	let rateLimited = false;
 	const stopped = (e: unknown) => {
 		if (e instanceof RepoCallError && e.limited) {
+			if (e.status !== 422) rateLimited = true;
 			result.outcome = 'limited';
 			result.detail = describe(e);
 			log.warn('repo-access.limited', { repo: cfg.repo, detail: result.detail });
 			return true;
 		}
 		return false;
+	};
+	const read = async <T>(call: string, fn: () => Promise<T>): Promise<T> => {
+		try {
+			return await fn();
+		} catch (e) {
+			if (!(e instanceof RepoCallError && e.limited)) {
+				readFailed = true;
+				log.error('repo-access.read-failed', { repo: cfg.repo, call, detail: describe(e) });
+			}
+			throw e;
+		}
 	};
 	const invitedEntry = (id: string, login: string, extra: Record<string, unknown> = {}) =>
 		entry('repo-access.invited', {
@@ -206,12 +286,15 @@ async function run(
 
 	// After an invite whose answer proved nothing: if the invitation is there,
 	// record it and its audit now. A failed read leaves the row unconfirmed for
-	// the next run, which checks again.
+	// the next run, which checks again, and counts against this run's revokes.
 	const recoverInvite = async (id: string, resent: boolean) => {
 		let found: RepoUser | undefined;
 		try {
-			found = (await gh.invitations()).find((i) => i.id === id && !i.expired);
-		} catch {
+			found = (await read('invitations', () => gh.invitations())).find(
+				(i) => i.id === id && !i.expired
+			);
+		} catch (e) {
+			stopped(e);
 			return;
 		}
 		if (!found) return;
@@ -232,6 +315,7 @@ async function run(
 			await gh.cancelInvitation(invitationId);
 		} catch (e) {
 			canceled = false;
+			stopped(e);
 			log.error('repo-access.cancel-failed', { repo: cfg.repo, detail: describe(e) });
 		}
 		const meta = {
@@ -273,36 +357,6 @@ async function run(
 		}
 	}
 
-	for (const g of grants) {
-		if (desired.has(g.id) || result.outcome === 'limited') continue;
-		const c = collab.get(g.id);
-		const p = pending.get(g.id) ?? expired.get(g.id);
-		const login = c?.login ?? p?.login ?? g.login;
-		if (!c && !p && g.unconfirmed) {
-			// The invite never landed, so there is nothing to revoke or audit.
-			await tx.drop(g.id, null);
-			continue;
-		}
-		if (c && (org.has(g.id) || !GRANTABLE_ROLES.has(c.role))) {
-			const reason = org.has(g.id) ? 'org member' : `role ${c.role}`;
-			await tx.drop(
-				g.id,
-				entry('repo-access.revoke-skipped', { githubUserId: g.id, login, reason })
-			);
-			continue;
-		}
-		try {
-			if (c) await gh.removeCollaborator(c.login);
-			else if (p) await gh.cancelInvitation(p.invitationId);
-		} catch (e) {
-			if (stopped(e)) break;
-			failures.push(`revoke ${login}: ${describe(e)}`);
-			continue;
-		}
-		await tx.drop(g.id, entry('repo-access.revoked', { githubUserId: g.id, login }));
-		result.revoked.push(login);
-	}
-
 	const toInvite = linked
 		.filter((l) => !collab.has(l.id) && !pending.has(l.id) && !org.has(l.id))
 		.sort((a, b) => Number(a.id) - Number(b.id));
@@ -311,12 +365,12 @@ async function run(
 		try {
 			// By id, not the stored login: a login can be renamed and then taken by
 			// someone else, and the invite is by login.
-			const user = await gh.user(l.id);
+			const user = await read('user', () => gh.user(l.id));
 			if (!user) continue;
 			await tx.refreshLogins([user]);
 			// The snapshot is minutes old by now. Anyone who gained access since,
 			// or a login that now names another account, is left alone.
-			const now = await gh.access(user.login);
+			const now = await read('permission', () => gh.access(user.login));
 			if (now && now.id !== null && now.id !== l.id) {
 				failures.push(`invite ${user.login}: the login now names GitHub id ${now.id}`);
 				continue;
@@ -373,6 +427,40 @@ async function run(
 		} catch (e) {
 			if (stopped(e)) break;
 			failures.push(`invite ${l.login ?? l.id}: ${describe(e)}`);
+		}
+	}
+
+	if (readFailed) {
+		failures.push("a read of the repo's access failed, so nothing was revoked");
+	} else if (!rateLimited) {
+		for (const g of grants) {
+			if (desired.has(g.id)) continue;
+			const c = collab.get(g.id);
+			const p = pending.get(g.id) ?? expired.get(g.id);
+			const login = c?.login ?? p?.login ?? g.login;
+			if (!c && !p && g.unconfirmed) {
+				// The invite never landed, so there is nothing to revoke or audit.
+				await tx.drop(g.id, null);
+				continue;
+			}
+			if (c && (org.has(g.id) || !GRANTABLE_ROLES.has(c.role))) {
+				const reason = org.has(g.id) ? 'org member' : `role ${c.role}`;
+				await tx.drop(
+					g.id,
+					entry('repo-access.revoke-skipped', { githubUserId: g.id, login, reason })
+				);
+				continue;
+			}
+			try {
+				if (c) await gh.removeCollaborator(c.login);
+				else if (p) await gh.cancelInvitation(p.invitationId);
+			} catch (e) {
+				if (stopped(e)) break;
+				failures.push(`revoke ${login}: ${describe(e)}`);
+				continue;
+			}
+			await tx.drop(g.id, entry('repo-access.revoked', { githubUserId: g.id, login }));
+			result.revoked.push(login);
 		}
 	}
 

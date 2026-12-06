@@ -214,12 +214,26 @@ test('R3 R8: an org member of the owner is never invited', async () => {
 	assert.equal(store.grants.size, 0);
 });
 
-test('R3: a user-owned repo reads no org members and still invites', async () => {
-	gh.organization = false;
+test('R3: a user-owned repo is refused before any invite or revoke, logged and audited', async () => {
 	member(11, 'ada');
+	await sync();
+	gh.accept(11);
+	await sync();
+	store.linked = [];
+	member(12, 'bob');
+	gh.organization = false;
+	gh.calls.length = 0;
 	const r = await sync();
-	assert.deepEqual(r?.invited, ['ada']);
+	assert.equal(r?.outcome, 'failed');
+	assert.match(r?.detail ?? '', /organization-owned repositories only/);
+	assert.deepEqual(gh.writes(), []);
 	assert.ok(!gh.calls.some((c) => c.path.startsWith('/orgs/')));
+	assert.ok(store.grants.has('11'), 'the refused run dropped a grant');
+	assert.equal(gh.invited(12), undefined);
+	assert.equal(store.actions().at(-1), 'repo-access.refused');
+	assert.equal(store.audits.at(-1)?.meta?.reason, 'personal-repository');
+	assert.equal(store.last?.outcome, 'failed');
+	assert.ok(logs.some((l) => l.event === 'repo-access.refused' && l.level === 'error'));
 });
 
 test('R3 R8: a hand-added collaborator with no grant row is never removed', async () => {
@@ -471,3 +485,24 @@ test('F2 R7: repo access documents App permissions, installation, private forks 
 		assert.match(section, pattern, `the Repo access section no longer states ${what}`);
 	}
 });
+
+for (const limitAs of ['rate', 'invitations'] as const) {
+	test(`R4: a ${limitAs} limit during invites ${limitAs === 'rate' ? 'holds' : 'leaves'} that run's revokes`, async () => {
+		member(11, 'ada');
+		await sync();
+		gh.accept(11);
+		await sync();
+		store.linked = [];
+		member(12, 'bob');
+		gh.invitesLeft = 0;
+		gh.limitAs = limitAs;
+		const r = await sync();
+		assert.equal(r?.outcome, 'limited');
+		assert.equal(gh.collaborators.has(11), limitAs === 'rate');
+		assert.equal(store.grants.has('11'), limitAs === 'rate');
+		gh.invitesLeft = Infinity;
+		await sync();
+		assert.equal(gh.collaborators.has(11), false, 'the next run never revoked');
+		assert.equal(store.grants.has('11'), false);
+	});
+}

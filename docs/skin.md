@@ -216,7 +216,7 @@ github_link: {}
 
 ## Repo access
 
-`repo_access` invites the active members of one group who have linked a GitHub account to one GitHub repository as collaborators, and removes the access it granted when they stop being members. `repo` is the repository as `owner/name`. `group` is the group whose members are invited, and defaults to `site.default_group`. `permission` is `pull` (the default) or `triage`; nothing higher is accepted, so a membership approval can never grant push access.
+`repo_access` invites the active members of one group who have linked a GitHub account to one GitHub repository as collaborators, and removes the access it granted when they stop being members. `repo` is the repository as `owner/name`, and its owner must be an organization: GitHub gives every collaborator on a personal account's repository write access, so a run against one refuses to invite anyone (see [repo access](features.md#repo-access)). `group` is the group whose members are invited, and defaults to `site.default_group`. `permission` is `pull` (the default) or `triage`; nothing higher is accepted, so a membership approval can never grant push access.
 
 `repo_access` needs `github_link`, since it invites the accounts members link: a skin with one and not the other fails to load. Present, the app refuses to start without `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY_B64` (see [Configuration](configuration.md#variables)). See [Repo access](features.md#repo-access).
 

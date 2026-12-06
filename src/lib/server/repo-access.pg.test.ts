@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, mock, test } from 'node:test';
+import { randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { FakeGithub, testAppKey } from './github-fake';
 
@@ -14,7 +15,10 @@ const opts = { skip: url ? false : 'AUDIT_TEST_DATABASE_URL unset' };
 // Its own database: repo_grant and repo_sync are one table each, and other
 // files that sync against the shared test database clear them while this one
 // runs. A schema would not do: other files read the catalogs database-wide.
-const DB = 'repo_access_pg_test';
+// The name is new on every run and only a database this run created is
+// dropped, so a concurrent run or anything else on the server is never touched.
+const DB = `repo_access_pg_${process.pid}_${randomBytes(4).toString('hex')}`;
+let created = false;
 const ownUrl = url ? Object.assign(new URL(url), { pathname: `/${DB}` }).toString() : null;
 const pool = ownUrl ? new pg.Pool({ connectionString: ownUrl, max: 6 }) : null;
 async function admin(sql: string) {
@@ -109,8 +113,8 @@ const audits = async () =>
 
 before(async () => {
 	if (!pool) return;
-	await admin(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
 	await admin(`CREATE DATABASE ${DB}`);
+	created = true;
 	await migrate(pool);
 	group = await groupNamed(CFG.group);
 	other = await groupNamed('repo-access-other');
@@ -130,7 +134,7 @@ beforeEach(async () => {
 after(async () => {
 	if (!pool) return;
 	await pool.end();
-	await admin(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
+	if (created) await admin(`DROP DATABASE ${DB} WITH (FORCE)`);
 });
 
 test(

@@ -169,7 +169,10 @@ export class FakeGithub {
 			const login = decodeURIComponent(collab[1]);
 			const id = [...this.users].find(([, l]) => l.toLowerCase() === login.toLowerCase())?.[0];
 			if (id === undefined) return json(404, { message: 'Not Found' });
-			const permission = (body as { permission?: string } | null)?.permission ?? 'push';
+			// A personal repository ignores the requested permission: every
+			// collaborator there has write.
+			const requested = (body as { permission?: string } | null)?.permission ?? 'push';
+			const permission = this.organization ? requested : 'push';
 			const existing = this.collaborators.get(id);
 			if (existing || this.orgMembers.has(id)) {
 				// What GitHub does, and what the sync must never cause.

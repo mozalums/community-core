@@ -170,7 +170,7 @@ function headingIndex(schema: readonly FieldDef[], storedKeys: Iterable<string>)
 	const add = (heading: string, key: string) => index.set(norm(heading), key);
 	add(columnHeading(LOGIN_KEY, schema), LOGIN_KEY);
 	add(columnHeading(STATUS_KEY, schema), STATUS_KEY);
-	add(GITHUB_LABEL, GITHUB_KEY);
+	add(columnHeading(GITHUB_KEY, schema), GITHUB_KEY);
 	for (const f of schema) add(columnHeading(f.key, schema), f.key);
 	for (const k of storedKeys) {
 		if (!isUnmappedKey(k) || schema.some((f) => f.key === k)) continue;

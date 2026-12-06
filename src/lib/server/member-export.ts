@@ -109,8 +109,8 @@ export function decodeCell(cell: string): unknown {
 }
 
 // Headings, encoded so each one names one key and is decoded from the schema
-// alone. A declared field is headed by its label and the Status column by
-// STATUS_LABEL. An `x.<header>` key is headed by its original header text when
+// alone. A declared field is headed by its label and the Status and GitHub columns by
+// STATUS_LABEL and GITHUB_LABEL. An `x.<header>` key is headed by its original header text when
 // that text cannot be mistaken for another heading, and by its full key
 // otherwise: when the text repeats a reserved heading, starts with `x.`
 // itself, or is blank or padded. Comparison ignores case and surrounding
@@ -119,7 +119,7 @@ const norm = (h: string) => h.trim().toLowerCase();
 
 function headingRules(schema: readonly FieldDef[]) {
 	const declared = new Set(schema.map((f) => f.key));
-	for (const key of [STATUS_KEY, LOGIN_KEY]) {
+	for (const key of [STATUS_KEY, LOGIN_KEY, GITHUB_KEY]) {
 		if (declared.has(key)) {
 			throw new Error(`the field schema declares "${key}", a key the export reserves`);
 		}
@@ -129,7 +129,11 @@ function headingRules(schema: readonly FieldDef[]) {
 	const stored = email && email.label + STORED_SUFFIX;
 	// Without an email-role field the login heading is no field's label, so it
 	// is reserved here; with one, the label loop below reserves it.
-	const reserved = new Set([norm(STATUS_LABEL), ...(email ? [] : [norm(login)])]);
+	const reserved = new Set([
+		norm(STATUS_LABEL),
+		norm(GITHUB_LABEL),
+		...(email ? [] : [norm(login)])
+	]);
 	for (const label of [...schema.map((f) => f.label), ...(stored ? [stored] : [])]) {
 		if (norm(label).startsWith(UNMAPPED_PREFIX) || reserved.has(norm(label))) {
 			throw new Error(`the field label "${label}" cannot be told apart from another heading`);
@@ -145,6 +149,7 @@ export function columnHeading(
 ): string {
 	const { reserved, email, login, stored } = headingRules(schema);
 	if (key === STATUS_KEY) return STATUS_LABEL;
+	if (key === GITHUB_KEY) return GITHUB_LABEL;
 	if (key === LOGIN_KEY) return login;
 	if (key === email?.key) return stored!;
 	const field = schema.find((f) => f.key === key);
@@ -172,6 +177,7 @@ export function columnKey(
 ): string {
 	const { email, login, stored } = headingRules(schema);
 	if (heading === STATUS_LABEL) return STATUS_KEY;
+	if (heading === GITHUB_LABEL) return GITHUB_KEY;
 	if (heading === login) return LOGIN_KEY;
 	if (email && heading === stored) return email.key;
 	const field = schema.find((f) => f.label === heading);
@@ -232,7 +238,7 @@ export function exportColumns(
 	];
 	if (members.some((m) => m.githubLogin)) {
 		columns.push({
-			heading: GITHUB_LABEL,
+			heading: columnHeading(GITHUB_KEY, schema),
 			key: GITHUB_KEY,
 			read: (m) => m.githubLogin ?? undefined
 		});
@@ -279,7 +285,7 @@ export function readMemberCsv(
 	schema: readonly FieldDef[] = DEFAULT_FIELD_SCHEMA
 ): ImportedMember[] {
 	const [head = [], ...body] = parseCsv(text);
-	const keys = head.map((h) => (h === GITHUB_LABEL ? GITHUB_KEY : columnKey(h, schema)));
+	const keys = head.map((h) => columnKey(h, schema));
 	const dup = keys.find((k, i) => keys.indexOf(k) !== i);
 	if (dup !== undefined) throw new Error(`two columns decode to the key "${dup}"`);
 	const login = keys.indexOf(LOGIN_KEY);

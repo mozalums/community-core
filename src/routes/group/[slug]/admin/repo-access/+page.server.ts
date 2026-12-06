@@ -36,7 +36,12 @@ export const actions: Actions = {
 		} catch (e) {
 			if ((e as { status?: number }).status === 404) throw e;
 			log.error('repo-access.sync-now-failed', { groupId: group.id, error: e as Error });
-			return fail(500, { error: 'Sync could not run. Nothing was changed; try again.' });
+			// A run makes its GitHub calls and its database writes one at a time,
+			// so an error can arrive after some of them landed. Nothing rolls back.
+			return fail(500, {
+				error:
+					'Sync stopped on an error. Changes made before it stay made; the error is logged. Run it again to finish.'
+			});
 		}
 	}
 };

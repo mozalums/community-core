@@ -7,17 +7,23 @@
 // someone already on the repo, so it is made only for an id in none of the
 // repo's actual sets (collaborators of every affiliation, pending invitations,
 // members of the owning org), and only after every one of those reads
-// succeeded. A revoke needs a repo_grant row, which only an invite made here
-// writes, and is skipped for a collaborator whose role is above what this
-// feature can grant or who belongs to the owning org: someone else has given
-// that person access since.
+// succeeded. A revoke needs a repo_grant row for this repo, which only an
+// invite made here writes, and is skipped for a collaborator whose role is
+// above what this feature can grant or who belongs to the owning org: someone
+// else has given that person access since.
+//
+// GitHub has no create-only add and no conditional write, so that rule holds
+// against the state a run read. Runs here are serialized; a GitHub admin or
+// another integration writing between the read and the PUT is outside it. The
+// run narrows that window: it re-reads the one account just before inviting,
+// and cancels at once an invitation GitHub reports going to a different id.
 //
 // No $env import, so the modules that trigger a sync stay loadable outside
 // Vite. hooks.server.ts hands the env record to startRepoAccessSync: under
 // `vite dev`, .env reaches $env/dynamic/private and not process.env.
 
 import { repo_access, site } from '$skin/skin.yaml';
-import { auditIn, schedulePrune, type AuditEntry } from '$lib/server/audit-core';
+import { auditIn, type AuditEntry } from '$lib/server/audit-core';
 import {
 	RepoCallError,
 	createRepoClient,
@@ -54,7 +60,9 @@ export const REPO_ACCESS = repoAccessConfig();
 const GRANTABLE_ROLES = new Set(['read', 'pull', 'triage']);
 
 export type GrantState = 'invited' | 'granted';
-export type Grant = { id: string; login: string; state: GrantState };
+// `unconfirmed` marks a row written before an invite whose answer never
+// proved whether it landed: the invite audit is still owed.
+export type Grant = { id: string; login: string; state: GrantState; unconfirmed?: boolean };
 export type Linked = { memberId: string; id: string; login: string | null };
 
 export type SyncResult = {
@@ -70,9 +78,10 @@ export type SyncResult = {
 export interface RepoAccessTx {
 	group(slug: string): Promise<{ id: string; slug: string } | null>;
 	linked(groupId: string): Promise<Linked[]>;
-	grants(): Promise<Grant[]>;
+	// Throws ForeignGrantsError when a grant belongs to a different repo.
+	grants(repo: string): Promise<Grant[]>;
 	refreshLogins(users: readonly RepoUser[]): Promise<void>;
-	reserve(id: string, login: string): Promise<void>;
+	reserve(id: string, login: string, repo: string): Promise<void>;
 	confirmInvite(id: string, login: string, audit: AuditEntry): Promise<void>;
 	markGranted(id: string, login: string, audit: AuditEntry): Promise<void>;
 	drop(id: string, audit: AuditEntry | null): Promise<void>;
@@ -86,6 +95,19 @@ export interface RepoAccessTx {
 export interface RepoAccessStore {
 	// Runs `fn` holding the sync lock, or answers 'busy' when another run holds it.
 	locked<T>(fn: (tx: RepoAccessTx) => Promise<T>): Promise<T | 'busy'>;
+}
+
+// repo_grant rows made on a repo other than the configured one. Acting on them
+// against the configured repo would remove access this feature never granted
+// there, so the run stops until an operator settles them.
+export class ForeignGrantsError extends Error {
+	constructor(readonly repos: string[]) {
+		super(
+			`repo_grant holds grants made on ${repos.join(', ')}, not the configured repo. ` +
+				`Nothing was changed. Restore repo_access.repo, or revoke those grants by hand and delete their rows.`
+		);
+		this.name = 'ForeignGrantsError';
+	}
 }
 
 export type Actor = { actorSubject: string | null; actorEmail: string | null };
@@ -127,6 +149,14 @@ async function run(
 	};
 	if (!group) return fail(`no active group "${cfg.group}"`);
 
+	let grants: Grant[];
+	try {
+		grants = await tx.grants(cfg.repo);
+	} catch (e) {
+		if (e instanceof ForeignGrantsError) return fail(e.message);
+		throw e;
+	}
+
 	let collaborators, invitations, orgMembers: RepoUser[];
 	try {
 		const owner = await gh.owner();
@@ -149,7 +179,6 @@ async function run(
 	const org = new Map(orgMembers.map((m) => [m.id, m]));
 	const linked = await tx.linked(group.id);
 	const desired = new Map(linked.map((l) => [l.id, l]));
-	const grants = await tx.grants();
 
 	await tx.refreshLogins(
 		[...collaborators, ...invitations, ...orgMembers].filter((u) => desired.has(u.id))
@@ -164,11 +193,77 @@ async function run(
 		}
 		return false;
 	};
+	const invitedEntry = (id: string, login: string, extra: Record<string, unknown> = {}) =>
+		entry('repo-access.invited', {
+			githubUserId: id,
+			login,
+			permission: cfg.permission,
+			...(desired.get(id) ? { memberId: desired.get(id)!.memberId } : {}),
+			...extra
+		});
+
 	const failures: string[] = [];
 
+	// After an invite whose answer proved nothing: if the invitation is there,
+	// record it and its audit now. A failed read leaves the row unconfirmed for
+	// the next run, which checks again.
+	const recoverInvite = async (id: string, resent: boolean) => {
+		let found: RepoUser | undefined;
+		try {
+			found = (await gh.invitations()).find((i) => i.id === id && !i.expired);
+		} catch {
+			return;
+		}
+		if (!found) return;
+		await tx.confirmInvite(
+			id,
+			found.login,
+			invitedEntry(id, found.login, { recovered: true, ...(resent ? { resent: true } : {}) })
+		);
+		result.invited.push(found.login);
+	};
+
+	// GitHub sent the invitation to an account other than the one wanted: the
+	// login was reassigned between the lookup and the PUT. Cancel it at once,
+	// keep no grant for either id, and say so.
+	const misdirected = async (wanted: string, invitee: RepoUser, invitationId: number) => {
+		let canceled = true;
+		try {
+			await gh.cancelInvitation(invitationId);
+		} catch (e) {
+			canceled = false;
+			log.error('repo-access.cancel-failed', { repo: cfg.repo, detail: describe(e) });
+		}
+		const meta = {
+			githubUserId: wanted,
+			inviteeId: invitee.id,
+			login: invitee.login,
+			canceled
+		};
+		await tx.drop(wanted, entry('repo-access.invite-misdirected', meta));
+		log.error('repo-access.invite-misdirected', { repo: cfg.repo, ...meta });
+		failures.push(
+			`invite ${invitee.login}: GitHub invited id ${invitee.id}, not ${wanted}; ` +
+				(canceled ? 'canceled' : 'cancel it by hand')
+		);
+	};
+
+	// An invite whose answer was lost: GitHub now shows it landed, so the audit
+	// it never got is written once, here.
+	for (const g of grants) {
+		if (!g.unconfirmed) continue;
+		const seen = collab.get(g.id) ?? pending.get(g.id) ?? expired.get(g.id);
+		if (!seen) continue;
+		await tx.confirmInvite(g.id, seen.login, invitedEntry(g.id, seen.login, { recovered: true }));
+		g.unconfirmed = false;
+		result.invited.push(seen.login);
+	}
+
+	// Before any revoke, so an acceptance by someone who has since left is
+	// recorded ahead of the removal it precedes.
 	for (const g of grants) {
 		const c = collab.get(g.id);
-		if (g.state === 'invited' && c && desired.has(g.id)) {
+		if (g.state === 'invited' && c) {
 			await tx.markGranted(
 				g.id,
 				c.login,
@@ -183,6 +278,11 @@ async function run(
 		const c = collab.get(g.id);
 		const p = pending.get(g.id) ?? expired.get(g.id);
 		const login = c?.login ?? p?.login ?? g.login;
+		if (!c && !p && g.unconfirmed) {
+			// The invite never landed, so there is nothing to revoke or audit.
+			await tx.drop(g.id, null);
+			continue;
+		}
 		if (c && (org.has(g.id) || !GRANTABLE_ROLES.has(c.role))) {
 			const reason = org.has(g.id) ? 'org member' : `role ${c.role}`;
 			await tx.drop(
@@ -214,19 +314,40 @@ async function run(
 			const user = await gh.user(l.id);
 			if (!user) continue;
 			await tx.refreshLogins([user]);
+			// The snapshot is minutes old by now. Anyone who gained access since,
+			// or a login that now names another account, is left alone.
+			const now = await gh.access(user.login);
+			if (now && now.id !== null && now.id !== l.id) {
+				failures.push(`invite ${user.login}: the login now names GitHub id ${now.id}`);
+				continue;
+			}
+			if (now && now.permission !== 'none') {
+				log.info('repo-access.invite-skipped', {
+					repo: cfg.repo,
+					githubUserId: l.id,
+					login: user.login,
+					permission: now.permission
+				});
+				continue;
+			}
 			const stale = expired.get(l.id);
 			if (stale) await gh.cancelInvitation(stale.invitationId);
-			await tx.reserve(l.id, user.login);
+			await tx.reserve(l.id, user.login, cfg.repo);
 			let answer;
 			try {
 				answer = await gh.invite(user.login, cfg.permission);
 			} catch (e) {
-				// A status means GitHub refused it; no status may mean it landed, so
-				// the row stays and the next run finds the invitation or re-sends.
-				if (e instanceof RepoCallError && e.status !== null) await tx.drop(l.id, null);
+				// Only a 4xx proves GitHub refused it. No answer, or a 5xx, may mean
+				// it landed: the row stays, and if a fresh read shows the invitation
+				// it is recorded now, otherwise by whichever run next sees it.
+				if (e instanceof RepoCallError && e.status !== null && e.status < 500) {
+					await tx.drop(l.id, null);
+				} else {
+					await recoverInvite(l.id, stale !== undefined);
+				}
 				throw e;
 			}
-			if (answer === 'existing') {
+			if (answer.kind === 'existing') {
 				await tx.drop(
 					l.id,
 					entry('repo-access.invite-hit-collaborator', { githubUserId: l.id, login: user.login })
@@ -234,16 +355,19 @@ async function run(
 				failures.push(`invite ${user.login}: already a collaborator`);
 				continue;
 			}
+			if (!answer.invitee || answer.invitationId === null) {
+				await recoverInvite(l.id, stale !== undefined);
+				failures.push(`invite ${user.login}: GitHub's answer named no invitee`);
+				continue;
+			}
+			if (answer.invitee.id !== l.id) {
+				await misdirected(l.id, answer.invitee, answer.invitationId);
+				continue;
+			}
 			await tx.confirmInvite(
 				l.id,
 				user.login,
-				entry('repo-access.invited', {
-					githubUserId: l.id,
-					login: user.login,
-					permission: cfg.permission,
-					memberId: l.memberId,
-					...(stale ? { resent: true } : {})
-				})
+				invitedEntry(l.id, user.login, stale ? { resent: true } : {})
 			);
 			result.invited.push(user.login);
 		} catch (e) {
@@ -288,6 +412,9 @@ function describe(e: unknown): string {
 // never overlap, on one replica or many, and the one that loses answers 'busy'.
 const SYNC_LOCK_KEY = 4_607_003;
 
+// GitHub treats owner/name case-insensitively, and so does the grant check.
+const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
 type Pool = { connect(): Promise<Client & { release(): void }> };
 
 async function inTx(client: Client, fn: () => Promise<void>): Promise<void> {
@@ -323,11 +450,25 @@ function pgTx(client: Client): RepoAccessTx {
 			);
 			return rows.map((r) => ({ memberId: r.id, id: r.uid, login: r.login }));
 		},
-		async grants() {
-			const { rows } = await client.query<{ uid: string; login: string; state: GrantState }>(
-				`SELECT github_user_id::text AS uid, login, state FROM repo_grant ORDER BY github_user_id`
+		async grants(repo) {
+			const { rows } = await client.query<{
+				uid: string;
+				login: string;
+				state: GrantState;
+				repo: string;
+				unconfirmed: boolean;
+			}>(
+				`SELECT github_user_id::text AS uid, login, state, repo, invited_at IS NULL AS unconfirmed
+				   FROM repo_grant ORDER BY github_user_id`
 			);
-			return rows.map((r) => ({ id: r.uid, login: r.login, state: r.state }));
+			const foreign = [...new Set(rows.filter((r) => !sameRepo(r.repo, repo)).map((r) => r.repo))];
+			if (foreign.length) throw new ForeignGrantsError(foreign);
+			return rows.map((r) => ({
+				id: r.uid,
+				login: r.login,
+				state: r.state,
+				...(r.unconfirmed ? { unconfirmed: true } : {})
+			}));
 		},
 		async refreshLogins(users) {
 			if (!users.length) return;
@@ -339,12 +480,14 @@ function pgTx(client: Client): RepoAccessTx {
 				[users.map((u) => u.id), users.map((u) => u.login)]
 			);
 		},
-		reserve: (id, login) =>
+		reserve: (id, login, repo) =>
 			audited(
-				`INSERT INTO repo_grant (github_user_id, login, state) VALUES ($1, $2, 'invited')
+				`INSERT INTO repo_grant (github_user_id, login, state, repo, invited_at)
+				 VALUES ($1, $2, 'invited', $3, NULL)
 				 ON CONFLICT (github_user_id) DO UPDATE
-				   SET login = EXCLUDED.login, state = 'invited', invited_at = now(), granted_at = NULL`,
-				[id, login],
+				   SET login = EXCLUDED.login, state = 'invited', repo = EXCLUDED.repo,
+				       invited_at = NULL, granted_at = NULL`,
+				[id, login, repo],
 				null
 			),
 		confirmInvite: (id, login, audit) =>
@@ -472,22 +615,33 @@ export function startRepoAccessSync(e: Record<string, string | undefined> = proc
 	appEnv = e;
 	if (!REPO_ACCESS || timerStarted) return;
 	timerStarted = true;
-	schedulePrune(async () => requestRepoSync('timer'), {
-		firstMs: SYNC_FIRST_MS,
-		everyMs: SYNC_EVERY_MS
-	});
+	// Only the first run is staggered, so replicas booted together do not all
+	// reach for the lock at once. The repeat is exactly hourly: the audit
+	// pruner's scheduler adds jitter to every repetition, which would stretch
+	// "within the hour" to 70 minutes.
+	setTimeout(
+		() => {
+			setInterval(() => requestRepoSync('timer'), SYNC_EVERY_MS).unref();
+			requestRepoSync('timer');
+		},
+		SYNC_FIRST_MS + Math.floor(Math.random() * SYNC_FIRST_MS)
+	).unref();
 }
 
 // ---------------------------------------------------------------------------
 // Readers for the pages
 // ---------------------------------------------------------------------------
 
-export async function grantStateFor(memberId: string): Promise<GrantState | null> {
+export async function grantStateFor(
+	memberId: string,
+	repo: string | undefined = REPO_ACCESS?.repo
+): Promise<GrantState | null> {
+	if (!repo) return null;
 	const { query } = await pg();
 	const { rows } = await query<{ state: GrantState }>(
 		`SELECT g.state FROM repo_grant g JOIN member m ON m.github_user_id = g.github_user_id
-		  WHERE m.id = $1`,
-		[memberId]
+		  WHERE m.id = $1 AND lower(g.repo) = lower($2)`,
+		[memberId, repo]
 	);
 	return rows[0]?.state ?? null;
 }
@@ -499,17 +653,21 @@ export type LinkedMemberRow = {
 	state: GrantState | null;
 };
 
-export async function repoAccessOverview(groupId: string): Promise<{
+export async function repoAccessOverview(
+	groupId: string,
+	repo: string = REPO_ACCESS?.repo ?? ''
+): Promise<{
 	members: LinkedMemberRow[];
 	lastRun: { at: string; outcome: string; detail: string | null } | null;
 }> {
 	const { query } = await pg();
 	const members = await query<LinkedMemberRow>(
 		`SELECT m.id, coalesce(m.name, '') AS name, m.github_login AS login, g.state
-		   FROM member m LEFT JOIN repo_grant g ON g.github_user_id = m.github_user_id
+		   FROM member m LEFT JOIN repo_grant g
+		     ON g.github_user_id = m.github_user_id AND lower(g.repo) = lower($2)
 		  WHERE m.group_id = $1 AND m.status = 'active' AND m.github_user_id IS NOT NULL
 		  ORDER BY lower(coalesce(m.name, '')), m.id`,
-		[groupId]
+		[groupId, repo]
 	);
 	const last = await query<{ at: Date; outcome: string; detail: string | null }>(
 		`SELECT ran_at AS at, outcome, detail FROM repo_sync WHERE id`

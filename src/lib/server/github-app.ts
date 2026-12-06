@@ -76,6 +76,9 @@ export class RepoCallError extends Error {
 	}
 }
 
+export type InviteAnswer =
+	{ kind: 'invited'; invitationId: number | null; invitee: RepoUser | null } | { kind: 'existing' };
+
 export interface RepoClient {
 	// The repo's owner, and whether it is an organization (only then has it members).
 	owner(): Promise<{ login: string; organization: boolean }>;
@@ -84,10 +87,14 @@ export interface RepoClient {
 	orgMembers(org: string): Promise<RepoUser[]>;
 	// The account's current login, or null when the id no longer exists.
 	user(id: string): Promise<RepoUser | null>;
+	// What the account behind `login` holds on the repo right now, read just
+	// before an invite: null when GitHub reports no such collaborator.
+	access(login: string): Promise<{ id: string | null; permission: string } | null>;
 	// 'existing' when GitHub reports the login already a collaborator, which
 	// means it just set that collaborator's permission: the sync's checks exist
-	// so this is never reached.
-	invite(login: string, permission: string): Promise<'invited' | 'existing'>;
+	// so this is never reached. Otherwise the invitation GitHub created, with
+	// the account it went to, which the sync compares with the id it meant.
+	invite(login: string, permission: string): Promise<InviteAnswer>;
 	removeCollaborator(login: string): Promise<void>;
 	cancelInvitation(invitationId: number): Promise<void>;
 }
@@ -248,7 +255,22 @@ export function createRepoClient(
 				throw e;
 			}
 		},
-		async invite(login, permission) {
+		async access(login) {
+			try {
+				return await call('permission', async (o) => {
+					const { data } = await o.request(
+						'GET /repos/{owner}/{repo}/collaborators/{username}/permission',
+						{ owner, repo: name, username: login }
+					);
+					const d = data as { permission?: string; user?: { id?: unknown; login?: unknown } };
+					return { id: asUser(d.user)?.id ?? null, permission: d.permission ?? '' };
+				});
+			} catch (e) {
+				if (e instanceof RepoCallError && e.status === 404) return null;
+				throw e;
+			}
+		},
+		async invite(login, permission): Promise<InviteAnswer> {
 			return call('invite', async (o) => {
 				const res = await o.request('PUT /repos/{owner}/{repo}/collaborators/{username}', {
 					owner,
@@ -256,7 +278,13 @@ export function createRepoClient(
 					username: login,
 					permission
 				});
-				return res.status === 201 ? 'invited' : 'existing';
+				if (res.status !== 201) return { kind: 'existing' };
+				const d = (res.data ?? {}) as { id?: unknown; invitee?: { id?: unknown; login?: unknown } };
+				return {
+					kind: 'invited',
+					invitationId: Number.isSafeInteger(d.id) ? (d.id as number) : null,
+					invitee: asUser(d.invitee)
+				};
 			});
 		},
 		async removeCollaborator(login) {

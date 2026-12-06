@@ -11,7 +11,21 @@ import { FakeGithub, testAppKey } from './github-fake';
 //   AUDIT_TEST_DATABASE_URL=postgres://… pnpm test
 const url = process.env.AUDIT_TEST_DATABASE_URL;
 const opts = { skip: url ? false : 'AUDIT_TEST_DATABASE_URL unset' };
-const pool = url ? new pg.Pool({ connectionString: url, max: 6 }) : null;
+// Its own database: repo_grant and repo_sync are one table each, and other
+// files that sync against the shared test database clear them while this one
+// runs. A schema would not do: other files read the catalogs database-wide.
+const DB = 'repo_access_pg_test';
+const ownUrl = url ? Object.assign(new URL(url), { pathname: `/${DB}` }).toString() : null;
+const pool = ownUrl ? new pg.Pool({ connectionString: ownUrl, max: 6 }) : null;
+async function admin(sql: string) {
+	const c = new pg.Client({ connectionString: url });
+	await c.connect();
+	try {
+		await c.query(sql);
+	} finally {
+		await c.end();
+	}
+}
 
 mock.module('$lib/server/postgres', {
 	namedExports: {
@@ -95,6 +109,8 @@ const audits = async () =>
 
 before(async () => {
 	if (!pool) return;
+	await admin(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
+	await admin(`CREATE DATABASE ${DB}`);
 	await migrate(pool);
 	group = await groupNamed(CFG.group);
 	other = await groupNamed('repo-access-other');
@@ -112,7 +128,9 @@ beforeEach(async () => {
 });
 
 after(async () => {
-	await pool?.end();
+	if (!pool) return;
+	await pool.end();
+	await admin(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`);
 });
 
 test(
@@ -130,12 +148,15 @@ test(
 				'github_user_id bigint NO',
 				'login text NO',
 				'state text NO',
-				'invited_at timestamp with time zone NO',
-				'granted_at timestamp with time zone YES'
+				'invited_at timestamp with time zone YES',
+				'granted_at timestamp with time zone YES',
+				'repo text NO'
 			]
 		);
 		await assert.rejects(
-			pool!.query(`INSERT INTO repo_grant (github_user_id, login, state) VALUES (1, 'a', 'admin')`),
+			pool!.query(
+				`INSERT INTO repo_grant (github_user_id, login, state, repo) VALUES (1, 'a', 'admin', 'a/b')`
+			),
 			/check constraint/
 		);
 	}
@@ -173,8 +194,8 @@ test(
 			(await audits()).map((a) => a.action),
 			['repo-access.invited']
 		);
-		assert.equal(await grantStateFor(ada), 'invited');
-		const overview = await repoAccessOverview(group);
+		assert.equal(await grantStateFor(ada, CFG.repo), 'invited');
+		const overview = await repoAccessOverview(group, CFG.repo);
 		assert.deepEqual(
 			overview.members.map((m) => [m.login, m.state]),
 			[['ada', 'invited']]
@@ -194,7 +215,7 @@ test(
 		assert.deepEqual(await grants(), [
 			{ id: '9001', login: 'ada', state: 'granted', granted: true }
 		]);
-		assert.equal(await grantStateFor(ada), 'granted');
+		assert.equal(await grantStateFor(ada, CFG.repo), 'granted');
 
 		await pool!.query(`UPDATE member SET status = 'removed' WHERE id = $1`, [ada]);
 		const r = await sync();

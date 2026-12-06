@@ -437,3 +437,37 @@ test('R1: group defaults to site.default_group and permission to pull; the defau
 	);
 	assert.equal(REPO_ACCESS, null);
 });
+
+test('F2 R7: repo access documents App permissions, installation, private forks and limits', async () => {
+	const { readFileSync } = await import('node:fs');
+	const doc = readFileSync(new URL('../../../docs/features.md', import.meta.url), 'utf8');
+	const start = doc.indexOf('\n## Repo access\n');
+	assert.ok(start >= 0, 'docs/features.md has no Repo access section');
+	const end = doc.indexOf('\n## ', start + 1);
+	const section = doc.slice(start, end < 0 ? undefined : end);
+	for (const [what, pattern] of [
+		['Administration read and write', /\*\*Administration\*\*, read and write/],
+		['Organization Members read', /Organization permissions: \*\*Members\*\*, read/],
+		['no other permission', /with these permissions and nothing else/],
+		[
+			'installation on the one repository',
+			/Install it on the one repository only \("Only select repositories"\)/
+		],
+		['private forking', /\*\*Allow forking of private repositories\*\*/],
+		['fork pull request workflows', /\*\*Run workflows from fork pull requests\*\*/],
+		[
+			'no secrets to forks',
+			/\*\*Send secrets and variables to workflows from fork pull requests\*\* left off/
+		],
+		[
+			'what the sync never does',
+			/\*\*What the sync never does\.\*\* It never calls add-collaborator/
+		],
+		['never removes what it did not invite', /never removes or uninvites anyone it did not invite/],
+		['the snapshot bound', /no create-only add-collaborator call and no conditional write/],
+		['the pre-invite re-read', /collaborators\/\{username\}\/permission/],
+		['the invitee id check', /cancels that invitation at once/]
+	] as const) {
+		assert.match(section, pattern, `the Repo access section no longer states ${what}`);
+	}
+});

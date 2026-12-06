@@ -154,6 +154,16 @@ export class FakeGithub {
 				? json(200, { id: Number(userMatch[1]), login })
 				: json(404, { message: 'Not Found' });
 		}
+		const perm = new RegExp(`^${repoPath}/collaborators/([^/]+)/permission$`).exec(path);
+		if (perm && method === 'GET') {
+			const login = decodeURIComponent(perm[1]);
+			const id = [...this.users].find(([, l]) => l.toLowerCase() === login.toLowerCase())?.[0];
+			if (id === undefined) return json(404, { message: 'Not Found' });
+			const c = this.collaborators.get(id);
+			const legacy: Record<string, string> = { maintain: 'write', triage: 'read' };
+			const permission = c ? (legacy[c.role] ?? c.role) : this.orgMembers.has(id) ? 'read' : 'none';
+			return json(200, { permission, role_name: c?.role ?? permission, user: { id, login } });
+		}
 		const collab = new RegExp(`^${repoPath}/collaborators/([^/]+)$`).exec(path);
 		if (collab && method === 'PUT') {
 			const login = decodeURIComponent(collab[1]);

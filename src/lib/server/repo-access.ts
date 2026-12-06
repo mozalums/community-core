@@ -303,10 +303,14 @@ async function reconcile(
 
 	const failures: string[] = [];
 
-	// GitHub has made a change, so its audit must outlive the transaction meant
-	// to record it. When that transaction rolls back, `fallback` records the
-	// completion on its own; when the database refuses that too, the loss is
-	// logged with the account. The run still fails on the first error.
+	// GitHub has settled something: it made a change, refused an invite, or
+	// shows an acceptance. That fact must outlive the transaction meant to
+	// record it, or a later snapshot decides it instead: a refused invite's
+	// reservation would claim whoever an admin adds next, and an acceptance
+	// whose access is gone by then would never be audited. When the
+	// transaction rolls back, `fallback` records it on its own; when the
+	// database refuses that too, the loss is logged with the account. The run
+	// still fails on the first error.
 	const completed = async (
 		meta: Record<string, unknown>,
 		record: () => Promise<void>,
@@ -407,10 +411,9 @@ async function reconcile(
 	for (const g of grants) {
 		const c = collab.get(g.id);
 		if (g.state === 'invited' && c) {
-			await tx.markGranted(
-				g.id,
-				c.login,
-				entry('repo-access.accepted', { githubUserId: g.id, login: c.login })
+			const audit = entry('repo-access.accepted', { githubUserId: g.id, login: c.login });
+			await completed({ action: 'accepted', githubUserId: g.id }, () =>
+				tx.markGranted(g.id, c.login, audit)
 			);
 			result.accepted.push(c.login);
 		}
@@ -456,7 +459,9 @@ async function reconcile(
 				// it is recorded now, otherwise by whichever run next sees it.
 				try {
 					if (e instanceof RepoCallError && e.status !== null && e.status < 500) {
-						await tx.drop(l.id, null);
+						await completed({ action: 'invite-refused', githubUserId: l.id }, () =>
+							tx.drop(l.id, null)
+						);
 					} else {
 						await recoverInvite(l.id, stale !== undefined);
 					}

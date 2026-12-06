@@ -746,3 +746,65 @@ export async function setUsernameIn(
 	});
 	return true;
 }
+
+// The GitHub account a member proved is theirs (github-link.ts). Under the
+// group lock, so a link cannot land on a row a purge or an import holds. The
+// audit rows carry the login and nothing GitHub issued.
+export type GithubLinkInput = { group: GroupRef; memberId: string; actor: Actor };
+
+export async function linkGithubIn(
+	client: Client,
+	r: GithubLinkInput & { account: { id: string; login: string } }
+): Promise<'linked' | 'taken'> {
+	await client.query(GROUP_LOCK_SQL, [r.group.id]);
+	const { rows } = await client.query<{ github_login: string | null }>(
+		`SELECT github_login FROM member WHERE group_id = $1 AND id = $2 FOR UPDATE`,
+		[r.group.id, r.memberId]
+	);
+	const taken = await client.query(
+		`SELECT 1 FROM member WHERE group_id = $1 AND github_user_id = $2 AND id <> $3`,
+		[r.group.id, r.account.id, r.memberId]
+	);
+	if (!rows[0] || taken.rowCount) return 'taken';
+	const before = rows[0].github_login;
+	await client.query(
+		`UPDATE member SET github_user_id = $3, github_login = $4 WHERE group_id = $1 AND id = $2`,
+		[r.group.id, r.memberId, r.account.id, r.account.login]
+	);
+	await auditIn(client, {
+		...r.actor,
+		category: 'authz',
+		action: before === null ? 'member.github-connected' : 'member.github-reconnected',
+		groupId: r.group.id,
+		groupSlug: r.group.slug,
+		targetId: r.memberId,
+		before: before === null ? null : { githubLogin: before },
+		after: { githubLogin: r.account.login }
+	});
+	return 'linked';
+}
+
+export async function unlinkGithubIn(client: Client, r: GithubLinkInput): Promise<boolean> {
+	await client.query(GROUP_LOCK_SQL, [r.group.id]);
+	const { rows } = await client.query<{ github_login: string }>(
+		`SELECT github_login FROM member
+		  WHERE group_id = $1 AND id = $2 AND github_user_id IS NOT NULL FOR UPDATE`,
+		[r.group.id, r.memberId]
+	);
+	if (!rows[0]) return false;
+	await client.query(
+		`UPDATE member SET github_user_id = NULL, github_login = NULL WHERE group_id = $1 AND id = $2`,
+		[r.group.id, r.memberId]
+	);
+	await auditIn(client, {
+		...r.actor,
+		category: 'authz',
+		action: 'member.github-disconnected',
+		groupId: r.group.id,
+		groupSlug: r.group.slug,
+		targetId: r.memberId,
+		before: { githubLogin: rows[0].github_login },
+		after: null
+	});
+	return true;
+}

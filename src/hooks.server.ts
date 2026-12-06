@@ -9,6 +9,7 @@ import { assertSkinAtBoot } from '$lib/skin/load';
 import builtSkin from '$skin/skin.yaml?raw';
 import { assertMailConfig } from '$lib/server/mail';
 import { PASSKEYS_ENABLED } from '$lib/server/passkeys';
+import { GITHUB_LINK_ENABLED, assertGithubLinkConfig } from '$lib/server/github-link';
 import { ensureSchema } from '$lib/server/schema';
 import { startAuditPruner } from '$lib/server/audit';
 import { securityHeaders } from '$lib/server/security-headers';
@@ -210,15 +211,19 @@ function denyResponse(path: string, status: 401 | 403): Response {
 	return new Response('forbidden', { status: 403, headers: { 'content-type': 'text/plain' } });
 }
 
-// With passkeys switched off these endpoints do not exist, for every caller and
-// every method. The 404 is answered here rather than by the handlers' own
-// guards because `resolve` dispatches on method first: a method the route does
-// not export gets a 405 and an `Allow` header naming the ones it does, before
-// any handler runs. Returned rather than thrown, so the response still passes
+// With passkeys or GitHub linking switched off these routes do not exist, for
+// every caller and every method. The 404 is answered here rather than by the
+// handlers' own guards because `resolve` dispatches on method first: a method
+// the route does not export gets a 405 and an `Allow` header naming the ones
+// it does, before any handler runs. Returned rather than thrown, so the response still passes
 // back through noStoreGated and securityHeaders.
 const PASSKEY_ROUTES = new Set(['/(auth)/auth/passkey', '/group/[slug]/members/[id]/passkeys']);
+const GITHUB_LINK_ROUTES = new Set([
+	'/group/[slug]/members/[id]/github/connect',
+	'/group/[slug]/members/[id]/github/callback'
+]);
 
-function passkeysOff(method: string): Response {
+function featureOff(method: string): Response {
 	return new Response(method === 'HEAD' ? null : 'Not found', {
 		status: 404,
 		headers: { 'content-type': 'text/plain; charset=utf-8' }
@@ -227,7 +232,10 @@ function passkeysOff(method: string): Response {
 
 const authorization: Handle = async ({ event, resolve }) => {
 	const routeId = event.route.id ?? '';
-	if (!PASSKEYS_ENABLED && PASSKEY_ROUTES.has(routeId)) return passkeysOff(event.request.method);
+	if (!PASSKEYS_ENABLED && PASSKEY_ROUTES.has(routeId)) return featureOff(event.request.method);
+	if (!GITHUB_LINK_ENABLED && GITHUB_LINK_ROUTES.has(routeId)) {
+		return featureOff(event.request.method);
+	}
 	const rule = AUTH_RULES.find((r) => r.match(routeId));
 	if (rule && !event.locals.user) {
 		// The clean URL the visitor actually sees, not the route id.
@@ -304,6 +312,15 @@ try {
 	assertMailConfig();
 } catch (e) {
 	log.error('boot.mail-refused', { error: e as Error });
+	throw e;
+}
+
+// A skin that turns GitHub linking on without the OAuth client would render a
+// Connect button that fails for every member.
+try {
+	assertGithubLinkConfig(GITHUB_LINK_ENABLED, env);
+} catch (e) {
+	log.error('boot.github-link-refused', { error: e as Error });
 	throw e;
 }
 

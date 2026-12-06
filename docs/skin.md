@@ -87,6 +87,7 @@ The following table lists every key in the order the schema declares it. No key 
 | `analytics.site`             | string                                                                                                                                                                  | yes      | none     | `site: ABCDEFGH`                                       |
 | `auth`                       | mapping                                                                                                                                                                 | no       | none     | See the following rows.                                |
 | `auth.passkeys`              | boolean                                                                                                                                                                 | no       | `true`   | `passkeys: false`                                      |
+| `github_link`                | mapping                                                                                                                                                                 | no       | none     | `github_link: {}`                                      |
 | `usernames`                  | mapping                                                                                                                                                                 | no       | none     | See the following rows.                                |
 | `usernames.reserved`         | list of strings                                                                                                                                                         | no       | none     | `reserved: [board, crew]`                              |
 | `fields`                     | list of mappings                                                                                                                                                        | yes      | none     | See the following rows.                                |
@@ -200,6 +201,14 @@ auth:
 ```
 
 Like every other key, it is read at build time, so changing it takes a rebuild.
+
+## GitHub linking
+
+`github_link` turns on the Connect GitHub card on a member's own profile edit page, where a member proves a GitHub account is theirs through GitHub's OAuth flow. It is an empty mapping today; its presence is the switch. Left out, no Connect control renders and the routes behind it return 404. Present, the app refuses to start without `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` (see [Configuration](configuration.md#variables)). See [GitHub linking](features.md#github-linking).
+
+```yaml
+github_link: {}
+```
 
 ## Usernames
 

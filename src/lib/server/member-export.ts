@@ -44,6 +44,8 @@ export type ExportMember = {
 	status: string;
 	data: Record<string, unknown>;
 	privateData: Record<string, unknown>;
+	// member.github_login: the GitHub account the member proved is theirs.
+	githubLogin?: string | null;
 };
 
 export type ExportColumn = {
@@ -59,6 +61,11 @@ export const STATUS_KEY = 'status';
 // field's own key names the stored value, in the STORED_SUFFIX column.
 export const LOGIN_KEY = 'login';
 export const STORED_SUFFIX = ' (stored)';
+// The linked GitHub login (src/lib/server/github-link.ts), present once any
+// member in the file has one. Out only: a link is proven by the member through
+// GitHub, so the import reads this column as one it never writes.
+export const GITHUB_KEY = 'github_login';
+export const GITHUB_LABEL = 'GitHub (linked)';
 
 // A cell holding anything but a string is written as JSON after this marker,
 // so an object keeps its content and a list keeps its element boundaries. A
@@ -223,6 +230,13 @@ export function exportColumns(
 			f.role !== 'email' ? [column(f)] : [login, ...(opts.includePrivate ? [column(f)] : [])]
 		)
 	];
+	if (members.some((m) => m.githubLogin)) {
+		columns.push({
+			heading: GITHUB_LABEL,
+			key: GITHUB_KEY,
+			read: (m) => m.githubLogin ?? undefined
+		});
+	}
 	if (opts.includeRemoved) {
 		columns.push({ heading: STATUS_LABEL, key: STATUS_KEY, read: (m) => m.status });
 	}
@@ -265,7 +279,7 @@ export function readMemberCsv(
 	schema: readonly FieldDef[] = DEFAULT_FIELD_SCHEMA
 ): ImportedMember[] {
 	const [head = [], ...body] = parseCsv(text);
-	const keys = head.map((h) => columnKey(h, schema));
+	const keys = head.map((h) => (h === GITHUB_LABEL ? GITHUB_KEY : columnKey(h, schema)));
 	const dup = keys.find((k, i) => keys.indexOf(k) !== i);
 	if (dup !== undefined) throw new Error(`two columns decode to the key "${dup}"`);
 	const login = keys.indexOf(LOGIN_KEY);
@@ -277,7 +291,7 @@ export function readMemberCsv(
 		}
 		const out: ImportedMember = { email, status: undefined, values: {} };
 		cells.forEach((c, i) => {
-			if (keys[i] === LOGIN_KEY) return;
+			if (keys[i] === LOGIN_KEY || keys[i] === GITHUB_KEY) return;
 			if (keys[i] === STATUS_KEY) out.status = decodeCell(c);
 			else if (c !== '') out.values[keys[i]] = decodeCell(c);
 		});
@@ -311,6 +325,9 @@ type Queryable = {
 // private_data is not selected for a variant that does not print it, so no
 // code path between here and the response can leak it. Both bags arrive as
 // text for parseJsonExact; the driver's own jsonb parser rounds numbers.
+// github_login is read through to_jsonb, which answers null for a column the
+// database does not have yet: scripts/export-members.ts runs no migration, and
+// an export from a database a migration behind still has to work.
 export async function loadExportMembers(
 	db: Queryable,
 	groupId: string,
@@ -321,8 +338,10 @@ export async function loadExportMembers(
 		status: string;
 		data: string | null;
 		private_data: string | null;
+		github_login: string | null;
 	}>(
 		`SELECT email, status, data::text AS data,
+		        to_jsonb(member) ->> 'github_login' AS github_login,
 		        ${opts.includePrivate ? 'private_data::text AS private_data' : `'{}' AS private_data`}
 		   FROM member
 		  WHERE group_id = $1 ${opts.includeRemoved ? '' : `AND status = 'active'`}
@@ -334,7 +353,8 @@ export async function loadExportMembers(
 		status: r.status,
 		data: r.data === null ? {} : (parseJsonExact(r.data) as Record<string, unknown>),
 		privateData:
-			r.private_data === null ? {} : (parseJsonExact(r.private_data) as Record<string, unknown>)
+			r.private_data === null ? {} : (parseJsonExact(r.private_data) as Record<string, unknown>),
+		githubLogin: r.github_login
 	}));
 }
 

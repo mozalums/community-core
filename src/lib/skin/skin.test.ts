@@ -211,6 +211,7 @@ const everyKeyYaml = () =>
 		.replace('    label: Bio\n', '    label: Bio\n    placeholder: A line or two\n') +
 	'\nanalytics:\n  provider: fathom\n  site: ABCDEFGH\n' +
 	'\nauth:\n  passkeys: true\n' +
+	'\ngithub_link: {}\n' +
 	'\nusernames:\n  reserved: [crew]\n';
 
 test('R2: the Skin type and the validator come from the one definition in schema.ts', () => {

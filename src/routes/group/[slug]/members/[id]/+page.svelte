@@ -121,7 +121,12 @@
 					class="inline-flex items-center gap-1.5 break-all hover:underline"
 					><SiteIcon icon={l.icon} /><span class="sr-only">{l.label}:</span>
 					{l.handle}</a
-				>
+				>{#if l.verified}<span
+						class="ml-1.5 rounded bg-green-50 px-1.5 text-xs font-medium text-green-700 dark:bg-green-950/40 dark:text-green-300"
+						role="img"
+						aria-label="Verified: this member connected this GitHub account"
+						title="This member connected this GitHub account">✓ verified</span
+					>{/if}
 			</li>
 		{/each}
 	</ul>

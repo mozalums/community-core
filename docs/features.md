@@ -96,6 +96,21 @@ Credentials live in `passkey_credential` (migration 18), keyed by the raw creden
 
 Log lines: `auth.passkey.registered`, `auth.passkey.removed`, `auth.passkey.verified` (address digested, with `dest`), `auth.passkey.refused` (with the reason), `auth.passkey.register-refused` and `auth.passkey.sign-in-refused` (library errors), `auth.passkey.rate-limited`, and `auth.passkey.sign-count-regression`.
 
+## GitHub linking
+
+A member can prove a GitHub account is theirs and have their profile say so. Linking stores who the account is and grants nothing on GitHub: the flow asks for no scope, and the access token GitHub hands back is used once, to read the account, then dropped. Off unless the skin sets [`github_link: {}`](skin.md#github-linking).
+
+- **What a member sees.** Their own profile edit page (`/members/[id]/edit`) has a GitHub card: "Not connected" and a Connect GitHub button, or the linked login with Reconnect and Disconnect. A group admin editing someone else's profile sees no card, and the routes refuse them, because the row vouches for whoever finishes the flow. On the profile page, a `github` [profile link](skin.md#links) whose handle is the linked login, compared without case, carries a "verified" mark whose accessible label says the member connected that account. A link with any other handle renders as it does without linking.
+- **The flow.** Connect posts to `/members/[id]/github/connect`, which redirects to GitHub's authorize page with a random `state`, a PKCE `S256` challenge and no `scope`. The state, the PKCE verifier, the member and the signed-in subject go in a cookie for **10 minutes**: `__Host-github_link_flow`, host-only and `SameSite=Lax` (`github_link_flow` under `pnpm dev`, which serves plain http). GitHub returns to `/members/[id]/github/callback`, which deletes the cookie, checks it, exchanges the code with the verifier and reads `GET https://api.github.com/user` with a 5-second timeout. It stores the account's numeric `id`, which survives a rename on GitHub, and its current `login`, then redirects to the edit page through `safeLocalPath`.
+- **Refusals.** The callback changes nothing and shows a sentence saying why when the visitor is not the member whose row it is, the `state` is missing or does not match the cookie (or the cookie belongs to another member or another sign-in), the member declined on GitHub, the code was already used (each code is spent in Redis before the exchange, and GitHub's own `bad_verification_code` gets the same answer), GitHub cannot be reached or answers with something unexpected, or the account is already linked to another member of the group. Starting the flow is capped at **10 per member per hour** (`github-connect` in Redis).
+- **Disconnect** clears both columns. Connect, reconnect and disconnect each write an `authz` [audit](#audit-trail) row, `member.github-connected`, `member.github-reconnected` or `member.github-disconnected`, whose `before` and `after` carry the login under `githubLogin`. No token is ever written to the database, a log line or the audit trail.
+
+Stored in `member.github_user_id` and `member.github_login` (migration 24, see [data model](data-model.md#data-model)). An account links to one member per group, held by a unique index. A purge deletes the row and the link with it; a member removed by an import keeps theirs until purged. The [export](#roster-export) carries a `GitHub (linked)` column once any member in it has a link. The [import](#roster-import) recognizes that column and never writes it, nor either column by any other heading, because a link has to be proven again by its member.
+
+**The OAuth client.** Register one per environment, and set its id and secret as `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` ([configuration](configuration.md#variables)). Either kind works: a GitHub OAuth App, or a GitHub App, which a feature acting on repositories would need anyway. Register one callback URL, the deployment's origin with a trailing slash (`https://www.example.org/`). The flow sends a `redirect_uri` per member under it, which GitHub accepts because its path sits beneath the registered one; with `ORIGIN` set, that origin is `ORIGIN`. A dev environment registers its own client with its own origin. With `github_link` set and either variable unset, the app refuses to start and names the variable.
+
+Log lines: `github.link.connected`, `github.link.disconnected`, `github.link.refused` (with the reason), `github.link.rate-limited` and, at boot, `boot.github-link-refused`.
+
 ## Sign-in email change
 
 The sign-in address is the identity key: `member.email` and `member.ident_subject` in every group the member belongs to, the `group_admin` rows that make them an admin, the `member_star` rows they starred with, and the Redis index of their sessions. A member changes it themself, from a Sign-in email card on their own profile edit page (`/members/[id]/edit`). A group admin editing someone else's profile sees no card and the endpoint refuses them, because whoever sets the address can sign in as the account. The flow follows the usual pattern for this: recent sign-in to request it, proof of the new address to apply it, and a notice to the old address with a way back.
@@ -230,19 +245,22 @@ Profile edits and deletions write Postgres alone and record themselves here, on 
 
 ### What is recorded
 
-| Action                     | Category     | Recorded by                                      |
-| -------------------------- | ------------ | ------------------------------------------------ |
-| `landing.updated`          | `content`    | `/admin/landing`, text clipped to 2,000          |
-| `member.updated`           | `data`       | profile edit, the changed fields only            |
-| `member.email-changed`     | `authz`      | sign-in email change, one row per group          |
-| `member.email-reverted`    | `authz`      | its undo link, one row per group                 |
-| `member.username-released` | `data`       | an admin releasing a retired username            |
-| `member.avatar-replaced`   | `data`       | a photo upload, by the member or an admin        |
-| `member.avatar-removed`    | `data`       | a photo removal, by the member or an admin       |
-| `member.deleted`           | `membership` | profile deletion, target id is the member's id   |
-| `request.submitted`        | `membership` | `/request`, with the submitted values            |
-| `request.approved`         | `authz`      | `/admin/requests`, target id is the request's id |
-| `request.denied`           | `authz`      | `/admin/requests`, with the reason if given      |
+| Action                       | Category     | Recorded by                                      |
+| ---------------------------- | ------------ | ------------------------------------------------ |
+| `landing.updated`            | `content`    | `/admin/landing`, text clipped to 2,000          |
+| `member.updated`             | `data`       | profile edit, the changed fields only            |
+| `member.email-changed`       | `authz`      | sign-in email change, one row per group          |
+| `member.email-reverted`      | `authz`      | its undo link, one row per group                 |
+| `member.username-released`   | `data`       | an admin releasing a retired username            |
+| `member.github-connected`    | `authz`      | GitHub linking, the login in `after`             |
+| `member.github-reconnected`  | `authz`      | GitHub linking, old and new login                |
+| `member.github-disconnected` | `authz`      | GitHub linking, the login in `before`            |
+| `member.avatar-replaced`     | `data`       | a photo upload, by the member or an admin        |
+| `member.avatar-removed`      | `data`       | a photo removal, by the member or an admin       |
+| `member.deleted`             | `membership` | profile deletion, target id is the member's id   |
+| `request.submitted`          | `membership` | `/request`, with the submitted values            |
+| `request.approved`           | `authz`      | `/admin/requests`, target id is the request's id |
+| `request.denied`             | `authz`      | `/admin/requests`, with the reason if given      |
 
 A new subsystem adds an action string, never a column. `category` exists only to choose a retention window.
 
@@ -365,32 +383,34 @@ The attribution is text plus a link because §3 bars using the Automattic or Wor
 
 Clean URLs shown; each group page also exists at `/group/<slug>/…` (see [Clean URLs](#clean-urls-single-tenant-reroute)).
 
-| Route                                | Access                       | Purpose                                                                                                                |
-| ------------------------------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `/`                                  | public                       | community landing page (Markdown)                                                                                      |
-| `/home`                              | signed-in                    | the landing splash, viewable after sign-in                                                                             |
-| `/manifesto`                         | public                       | Manifesto, from the skin's copy                                                                                        |
-| `/code-of-conduct`                   | public                       | Code of Conduct, from the skin's copy                                                                                  |
-| `/privacy`                           | public                       | Privacy notice, from the skin's copy                                                                                   |
-| `/login`                             | public                       | magic-link email form                                                                                                  |
-| `/auth/magic`                        | public                       | confirm the link (POST) or request a new one                                                                           |
-| `/auth/passkey`                      | public, rate-limited         | passkey sign-in options and verify (POST)                                                                              |
-| `/auth/email`                        | public                       | confirm or undo a sign-in email change (POST)                                                                          |
-| `/logout`                            | signed-in                    | clear session (POST only)                                                                                              |
-| `/request`                           | signed-in non-member         | membership request form                                                                                                |
-| `/members`                           | member / admin               | searchable directory; `?q=` searches, `?<key>=` filters on each `filter: exact` field, `?starred=1` narrows to stars   |
-| `/members/<id-or-username>`          | member / admin               | profile page, at the uuid or the member's username; the non-canonical form answers `308` (see [Usernames](#usernames)) |
-| `/members/<id-or-username>/edit`     | profile owner / admin        | edit or delete the profile, choose a username                                                                          |
-| `/members/<id-or-username>/passkeys` | profile owner                | list, register (POST) and remove (DELETE) passkeys                                                                     |
-| `/members/<id-or-username>/email`    | profile owner                | request a sign-in email change (POST)                                                                                  |
-| `/members/usernames`                 | member / admin, rate-limited | username availability check (GET `?name=`)                                                                             |
-| `/admin`                             | group admin                  | member count, roster export links                                                                                      |
-| `/admin/landing`                     | group admin                  | landing-page Markdown editor                                                                                           |
-| `/admin/requests`                    | group admin                  | review membership requests (approve / deny)                                                                            |
-| `/admin/audit`                       | group admin                  | the audit trail (read-only)                                                                                            |
-| `/admin/export`                      | group admin                  | the roster as CSV (see "Roster export")                                                                                |
-| `/avatar/[id]`                       | public, rate-limited         | avatar image (random per-photo id)                                                                                     |
-| `/healthz`                           | public                       | health check                                                                                                           |
+| Route                                      | Access                       | Purpose                                                                                                                |
+| ------------------------------------------ | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `/`                                        | public                       | community landing page (Markdown)                                                                                      |
+| `/home`                                    | signed-in                    | the landing splash, viewable after sign-in                                                                             |
+| `/manifesto`                               | public                       | Manifesto, from the skin's copy                                                                                        |
+| `/code-of-conduct`                         | public                       | Code of Conduct, from the skin's copy                                                                                  |
+| `/privacy`                                 | public                       | Privacy notice, from the skin's copy                                                                                   |
+| `/login`                                   | public                       | magic-link email form                                                                                                  |
+| `/auth/magic`                              | public                       | confirm the link (POST) or request a new one                                                                           |
+| `/auth/passkey`                            | public, rate-limited         | passkey sign-in options and verify (POST)                                                                              |
+| `/auth/email`                              | public                       | confirm or undo a sign-in email change (POST)                                                                          |
+| `/logout`                                  | signed-in                    | clear session (POST only)                                                                                              |
+| `/request`                                 | signed-in non-member         | membership request form                                                                                                |
+| `/members`                                 | member / admin               | searchable directory; `?q=` searches, `?<key>=` filters on each `filter: exact` field, `?starred=1` narrows to stars   |
+| `/members/<id-or-username>`                | member / admin               | profile page, at the uuid or the member's username; the non-canonical form answers `308` (see [Usernames](#usernames)) |
+| `/members/<id-or-username>/edit`           | profile owner / admin        | edit or delete the profile, choose a username                                                                          |
+| `/members/<id-or-username>/passkeys`       | profile owner                | list, register (POST) and remove (DELETE) passkeys                                                                     |
+| `/members/<id-or-username>/email`          | profile owner                | request a sign-in email change (POST)                                                                                  |
+| `/members/<id-or-username>/github/connect` | profile owner, rate-limited  | start the GitHub link flow (POST); 404 unless the skin sets `github_link`                                              |
+| `/members/<id>/github/callback`            | profile owner                | GitHub's return from the link flow; 404 unless the skin sets `github_link`                                             |
+| `/members/usernames`                       | member / admin, rate-limited | username availability check (GET `?name=`)                                                                             |
+| `/admin`                                   | group admin                  | member count, roster export links                                                                                      |
+| `/admin/landing`                           | group admin                  | landing-page Markdown editor                                                                                           |
+| `/admin/requests`                          | group admin                  | review membership requests (approve / deny)                                                                            |
+| `/admin/audit`                             | group admin                  | the audit trail (read-only)                                                                                            |
+| `/admin/export`                            | group admin                  | the roster as CSV (see "Roster export")                                                                                |
+| `/avatar/[id]`                             | public, rate-limited         | avatar image (random per-photo id)                                                                                     |
+| `/healthz`                                 | public                       | health check                                                                                                           |
 
 ## Mail
 

@@ -737,6 +737,43 @@
 			</p>
 		{/if}
 
+		{#if data.github}
+			<div
+				class="mt-8 rounded-xl border border-gray-200 bg-white px-6 py-5 shadow-sm dark:border-white/10 dark:bg-neutral-900"
+			>
+				<h2 class="text-sm font-bold">GitHub</h2>
+				<p class="text-sm text-gray-500 dark:text-neutral-400">
+					{#if data.github.login}
+						Connected as <span class="font-mono">{data.github.login}</span>. A GitHub link on your
+						profile with this login shows as verified.
+					{:else}
+						Not connected. Connecting proves a GitHub account is yours; this site reads its id and
+						login and nothing else.
+					{/if}
+				</p>
+				<div class="mt-3 flex gap-3">
+					<form method="POST" action={`${profileHref}/github/connect`}>
+						<button
+							type="submit"
+							class="rounded-md border border-gray-300 px-3 py-1 text-sm font-medium text-gray-700 transition hover:bg-gray-50 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-white/5"
+						>
+							{data.github.login ? 'Reconnect' : 'Connect GitHub'}
+						</button>
+					</form>
+					{#if data.github.login}
+						<form method="POST" action="?/disconnectGithub" use:enhance>
+							<button
+								type="submit"
+								class="rounded-md border border-gray-300 px-3 py-1 text-sm font-medium text-gray-700 transition hover:bg-gray-50 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-white/5"
+							>
+								Disconnect
+							</button>
+						</form>
+					{/if}
+				</div>
+			</div>
+		{/if}
+
 		{#if data.passkeys}
 			<div class="mt-8">
 				<Passkeys

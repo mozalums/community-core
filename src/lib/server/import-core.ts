@@ -27,6 +27,8 @@ import {
 	type FieldDef
 } from './field-schema';
 import {
+	GITHUB_KEY,
+	GITHUB_LABEL,
 	JSON_CELL_PREFIX,
 	LOGIN_KEY,
 	STATUS_KEY,
@@ -168,6 +170,7 @@ function headingIndex(schema: readonly FieldDef[], storedKeys: Iterable<string>)
 	const add = (heading: string, key: string) => index.set(norm(heading), key);
 	add(columnHeading(LOGIN_KEY, schema), LOGIN_KEY);
 	add(columnHeading(STATUS_KEY, schema), STATUS_KEY);
+	add(GITHUB_LABEL, GITHUB_KEY);
 	for (const f of schema) add(columnHeading(f.key, schema), f.key);
 	for (const k of storedKeys) {
 		if (!isUnmappedKey(k) || schema.some((f) => f.key === k)) continue;
@@ -249,7 +252,12 @@ export function parseImport(
 			);
 		}
 	}
-	out.keys = [...seen.keys()].filter((k) => k !== LOGIN_KEY);
+	if (seen.has(GITHUB_KEY)) {
+		out.warnings.push(
+			`"${GITHUB_LABEL}" is never imported: a GitHub account is connected by its member, through GitHub. Its values are not saved.`
+		);
+	}
+	out.keys = [...seen.keys()].filter((k) => k !== LOGIN_KEY && k !== GITHUB_KEY);
 	if (out.errors.length) return out;
 
 	const linkFields = new Map(schema.filter((f) => f.type === 'links').map((f) => [f.key, f]));
@@ -278,7 +286,7 @@ export function parseImport(
 		}
 		const row: ImportRow = { ...pos, email: '', values: {} };
 		columns.forEach((key, c) => {
-			if (key === null) return;
+			if (key === null || key === GITHUB_KEY) return;
 			const cell = rec.cells[c];
 			if (key === LOGIN_KEY) row.email = cell.trim();
 			else if (key === STATUS_KEY) row.status = cell.trim().toLowerCase();

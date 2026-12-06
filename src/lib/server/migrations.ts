@@ -1121,6 +1121,20 @@ export const MIGRATIONS: Migration[] = [
 		name: 'retired_username_cap',
 		run: (client) => releaseRetiredPastCap(client),
 		sql: 'SELECT 1'
+	},
+	{
+		// The GitHub account a member proved is theirs (src/lib/server/github-link.ts).
+		// The numeric id is the identity, since a login can be renamed and then
+		// taken by someone else; the login is kept for display and matching. One
+		// account links to one member per group.
+		version: 24,
+		name: 'member_github_link',
+		sql: /* sql */ `
+			ALTER TABLE member ADD COLUMN IF NOT EXISTS github_user_id bigint;
+			ALTER TABLE member ADD COLUMN IF NOT EXISTS github_login text;
+			CREATE UNIQUE INDEX IF NOT EXISTS member_group_github_user_idx
+				ON member (group_id, github_user_id) WHERE github_user_id IS NOT NULL;
+		`
 	}
 ];
 

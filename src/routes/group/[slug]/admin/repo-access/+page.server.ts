@@ -2,7 +2,12 @@ import { error, fail } from '@sveltejs/kit';
 import { requireGroupAdmin } from '$lib/server/route-guards';
 import { actorOf } from '$lib/server/audit';
 import { log } from '$lib/server/log';
-import { REPO_ACCESS, repoAccessOverview, syncRepoAccess } from '$lib/server/repo-access';
+import {
+	REPO_ACCESS,
+	failureAction,
+	repoAccessOverview,
+	syncRepoAccess
+} from '$lib/server/repo-access';
 import type { Actions, PageServerLoad } from './$types';
 
 // Only the group repo_access names has this page; every other group's is a 404.
@@ -16,7 +21,14 @@ async function configuredGroup(params: { slug: string }, locals: App.Locals) {
 
 export const load: PageServerLoad = async ({ params, locals }) => {
 	const { group, cfg } = await configuredGroup(params, locals);
-	return { repo: cfg.repo, permission: cfg.permission, ...(await repoAccessOverview(group.id)) };
+	const overview = await repoAccessOverview(group.id);
+	const failed = overview.lastRun?.outcome === 'failed';
+	return {
+		repo: cfg.repo,
+		permission: cfg.permission,
+		...overview,
+		failure: failed ? failureAction(overview.lastRun!.detail) : null
+	};
 };
 
 const OUTCOME: Record<string, string> = {
@@ -31,7 +43,8 @@ export const actions: Actions = {
 		try {
 			const r = await syncRepoAccess({ actor: actorOf(locals.user) });
 			if (!r) throw error(404, 'Not found');
-			if (r.outcome === 'failed') return fail(502, { error: `Sync failed: ${r.detail}` });
+			if (r.outcome === 'failed')
+				return fail(502, { error: `Sync failed: ${r.detail} ${failureAction(r.detail).text}` });
 			return { message: OUTCOME[r.outcome] };
 		} catch (e) {
 			if ((e as { status?: number }).status === 404) throw e;
@@ -40,7 +53,7 @@ export const actions: Actions = {
 			// so an error can arrive after some of them landed. Nothing rolls back.
 			return fail(500, {
 				error:
-					'Sync stopped on an error. Changes made before it stay made; the error is logged. Run it again to finish.'
+					'Sync stopped on an error. Changes made before it stay made. Press Sync now to finish, or wait for the next automatic sync within the hour.'
 			});
 		}
 	}

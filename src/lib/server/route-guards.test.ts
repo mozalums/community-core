@@ -111,7 +111,8 @@ mock.module('$lib/server/repo-access', {
 		syncRepoAccess: writes.syncRepoAccess,
 		requestRepoSync: () => {},
 		grantStateFor: async () => null,
-		repoAccessOverview: async () => ({ members: [], lastRun: null })
+		repoAccessOverview: async () => ({ members: [], lastRun: null }),
+		failureAction: () => ({ kind: 'wait', text: '' })
 	}
 });
 

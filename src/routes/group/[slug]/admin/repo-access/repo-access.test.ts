@@ -65,6 +65,12 @@ let admin = false;
 let current = GROUP;
 let state: 'invited' | 'granted' | null = 'invited';
 const synced: unknown[] = [];
+const LIMITED = {
+	at: '2026-12-06T10:00:00.000Z',
+	outcome: 'limited',
+	detail: 'GitHub invite answered 403'
+};
+let lastRun: { at: string; outcome: string; detail: string | null } = LIMITED;
 
 mock.module('$lib/server/postgres', {
 	namedExports: {
@@ -105,12 +111,9 @@ mock.module('$lib/server/repo-access', {
 				{ id: 'b', name: 'Bob', login: 'bob', state: null },
 				{ id: 'c', name: 'Cy', login: 'cy', state: null, unmanaged: true }
 			],
-			lastRun: {
-				at: '2026-12-06T10:00:00.000Z',
-				outcome: 'limited',
-				detail: 'GitHub invite answered 403'
-			}
+			lastRun
 		}),
+		failureAction: (d: string | null) => ({ kind: 'wait', text: `Do the one thing for: ${d}` }),
 		syncRepoAccess: async (o: unknown) => {
 			synced.push(o);
 			return { outcome: 'ok', invited: [], accepted: [], revoked: [], detail: null };
@@ -152,6 +155,7 @@ beforeEach(() => {
 	current = GROUP;
 	state = 'invited';
 	synced.length = 0;
+	lastRun = LIMITED;
 });
 
 test('R6: the member’s GitHub card says Invited with the link to accept, then Collaborator', async () => {
@@ -196,7 +200,11 @@ test('R6: the admin page lists linked members with their state and the last run,
 	const html = render(AdminPage, { props: { data, form: null } as never }).body;
 	assert.match(html, /Ada[\s\S]*octocat[\s\S]*Collaborator/);
 	assert.match(html, /Bob[\s\S]*bob[\s\S]*Not invited yet/);
-	assert.match(html, /Cy[\s\S]*cy[\s\S]*Not managed here/);
+	assert.match(
+		html,
+		/Cy[\s\S]*cy[\s\S]*Not managed by sync[\s\S]*href="https:\/\/github\.com\/example\/skin\/settings\/access"/
+	);
+	assert.doesNotMatch(html, /data-sync-failed/);
 	assert.match(html, /datetime="2026-12-06T10:00:00.000Z"/);
 	assert.match(html, /limited/);
 	assert.match(html, /action="\?\/sync"[\s\S]*Sync now/);
@@ -238,4 +246,29 @@ test('R6: every other group’s repo access page is a 404, admin or not', async 
 		404
 	);
 	assert.equal(synced.length, 0);
+});
+
+test('R6: a failed last run shows a notice naming the one thing to do, until a run succeeds', async () => {
+	admin = true;
+	lastRun = {
+		at: '2026-12-06T11:00:00.000Z',
+		outcome: 'failed',
+		detail: 'GitHub collaborators answered 401'
+	};
+	const data = await page.load(event('/group/example/admin/repo-access'));
+	assert.deepEqual(data.failure, {
+		kind: 'wait',
+		text: 'Do the one thing for: GitHub collaborators answered 401'
+	});
+	const html = render(AdminPage, { props: { data, form: null } as never }).body;
+	assert.match(html, /data-sync-failed[\s\S]*The last sync failed\.[\s\S]*Do the one thing for/);
+	assert.match(html, /Reason: GitHub collaborators answered 401/);
+
+	lastRun = { at: '2026-12-06T12:00:00.000Z', outcome: 'ok', detail: null };
+	const after = await page.load(event('/group/example/admin/repo-access'));
+	assert.equal(after.failure, null);
+	assert.doesNotMatch(
+		render(AdminPage, { props: { data: after, form: null } as never }).body,
+		/data-sync-failed/
+	);
 });

@@ -100,6 +100,7 @@ mock.module('$lib/server/repo-access', {
 		REPO_ACCESS: { repo: 'example/skin', group: 'example', permission: 'pull' },
 		grantStateFor: async () => state,
 		requestRepoSync: () => {},
+		failureAction: () => ({ kind: 'wait', text: '' }),
 		repoAccessOverview: async () => ({
 			members: [
 				{ id: ID, name: 'Ada', login: 'octocat', state: 'granted' },

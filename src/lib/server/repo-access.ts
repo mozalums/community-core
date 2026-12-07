@@ -120,6 +120,8 @@ export interface RepoAccessTx {
 	// only deletes the row and never audits the revoke again. A store without
 	// it cannot keep that audit through a failed deletion.
 	markRevoked?(id: string, audit: AuditEntry): Promise<void>;
+	// The outcome the run before this one recorded, so a failure streak notifies once.
+	lastOutcome?(): Promise<SyncResult['outcome'] | null>;
 	finish(
 		outcome: SyncResult['outcome'],
 		detail: string | null,
@@ -792,6 +794,12 @@ function pgTx(client: Client): RepoAccessTx {
 		drop: (id, audit) => audited(`DELETE FROM repo_grant WHERE github_user_id = $1`, [id], audit),
 		markRevoked: (id, audit) =>
 			audited(`UPDATE repo_grant SET revoked_at = now() WHERE github_user_id = $1`, [id], audit),
+		lastOutcome: async () => {
+			const { rows } = await client.query<{ outcome: SyncResult['outcome'] }>(
+				`SELECT outcome FROM repo_sync WHERE id`
+			);
+			return rows[0]?.outcome ?? null;
+		},
 		finish: (outcome, detail, audit) =>
 			audited(
 				`INSERT INTO repo_sync (id, ran_at, outcome, detail) VALUES (true, now(), $1, $2)
@@ -846,15 +854,91 @@ export async function syncRepoAccess(
 		client?: RepoClient;
 		store?: RepoAccessStore;
 		actor?: Actor;
+		notify?: (n: FailureNotice) => Promise<void>;
 	} = {}
 ): Promise<SyncResult | null> {
 	const cfg = opts.config === undefined ? REPO_ACCESS : opts.config;
 	if (!cfg) return null;
 	const store = opts.store ?? pgRepoAccessStore((await pg()).pgPool());
-	const out = await store.locked((tx) =>
-		run(cfg, opts.client ?? repoClient(cfg), tx, opts.actor ?? SYSTEM)
-	);
+	const notify = opts.notify ?? notifyOperators;
+	const out = await store.locked(async (tx) => {
+		const before = tx.lastOutcome ? await tx.lastOutcome().catch(() => null) : null;
+		let r: SyncResult;
+		try {
+			r = await run(cfg, opts.client ?? repoClient(cfg), tx, opts.actor ?? SYSTEM);
+		} catch (e) {
+			if (before !== 'failed') await tellOperators(notify, cfg, describeThrown(e));
+			throw e;
+		}
+		if (r.outcome === 'failed' && before !== 'failed')
+			await tellOperators(notify, cfg, r.detail ?? 'unknown failure');
+		return r;
+	});
 	return out === 'busy' ? BUSY : out;
+}
+
+// What a person does about a failed run. Every failure maps to one of these,
+// so the admin page and the email never send anyone to the logs.
+export type FailureAction = { kind: 'wait' | 'github-app' | 'config'; text: string };
+
+export function failureAction(detail: string | null): FailureAction {
+	const d = detail ?? '';
+	if (
+		/answered (401|404)\b/.test(d) ||
+		(/answered 403\b/.test(d) && !/rate or invitation limit/.test(d))
+	)
+		return {
+			kind: 'github-app',
+			text:
+				'GitHub refused the app. A site operator needs to check that the GitHub App still exists, ' +
+				'is installed on the repository, and that GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY_B64 match it ' +
+				'(docs/features.md, Repo access). Then press Sync now.'
+		};
+	if (
+		/organization-owned repositories only|no active group|repo_grant holds grants made on/.test(d)
+	)
+		return {
+			kind: 'config',
+			text:
+				"The site's repo_access setting doesn't match the repository or group. A site operator needs " +
+				'to correct repo_access in skin.yaml (docs/features.md, Repo access) and redeploy.'
+		};
+	return {
+		kind: 'wait',
+		text:
+			'Nothing to do unless it keeps failing: the next automatic sync runs within the hour, ' +
+			'or press Sync now to retry.'
+	};
+}
+
+export type FailureNotice = { repo: string; group: string; detail: string; action: FailureAction };
+
+async function notifyOperators(n: FailureNotice): Promise<void> {
+	// Loaded on first use: both read SvelteKit's $env, which plain Node tests lack.
+	const { sendRepoSyncFailureNotice } = await import('$lib/server/email');
+	const { siteUrl } = await import('$lib/site');
+	const sent = await sendRepoSyncFailureNotice({
+		...n,
+		adminUrl: `${siteUrl(appEnv.ORIGIN)}/group/${n.group}/admin/repo-access`
+	});
+	if (!sent) log.warn('repo-access.failure-unwatched', { repo: n.repo });
+}
+
+// Best effort: a mail failure is logged and never changes the run's outcome.
+async function tellOperators(
+	notify: (n: FailureNotice) => Promise<void>,
+	cfg: RepoAccessConfig,
+	detail: string
+): Promise<void> {
+	try {
+		await notify({ repo: cfg.repo, group: cfg.group, detail, action: failureAction(detail) });
+	} catch (e) {
+		log.error('repo-access.notify-failed', { repo: cfg.repo, error: e as Error });
+	}
+}
+
+function describeThrown(e: unknown): string {
+	return e instanceof RepoCallError ? e.message : 'the run stopped on a database error';
 }
 
 const BUSY_RETRY_MS = 60_000;

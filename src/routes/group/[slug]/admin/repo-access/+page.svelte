@@ -43,6 +43,19 @@
 			</button>
 		</form>
 	</div>
+	{#if data.failure}
+		<div
+			class="rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-900 dark:border-red-500/30 dark:bg-red-950/40 dark:text-red-200"
+			role="alert"
+			data-sync-failed
+		>
+			<p class="font-semibold">The last sync failed.</p>
+			<p class="mt-1">{data.failure.text}</p>
+			{#if data.lastRun?.detail}
+				<p class="mt-1 text-red-700/80 dark:text-red-300/80">Reason: {data.lastRun.detail}</p>
+			{/if}
+		</div>
+	{/if}
 	{#if form?.error}
 		<p class="text-sm text-red-700 dark:text-red-400" role="alert">{form.error}</p>
 	{:else if form?.message}
@@ -59,11 +72,16 @@
 					<td class="py-2">{m.name}</td>
 					<td class="font-mono">{m.login ?? ''}</td>
 					<td>
-						{m.state
-							? STATE[m.state]
-							: m.unmanaged
-								? 'Not managed here: had access this sync did not grant'
-								: 'Not invited yet'}
+						{m.state ? STATE[m.state] : m.unmanaged ? 'Not managed by sync' : 'Not invited yet'}
+						{#if !m.state && m.unmanaged}
+							<a
+								class="ml-1 text-blue-700 hover:underline dark:text-blue-400"
+								href={`https://github.com/${data.repo}/settings/access`}
+								rel="noopener noreferrer"
+							>
+								Manage on GitHub
+							</a>
+						{/if}
 					</td>
 				</tr>
 			{:else}

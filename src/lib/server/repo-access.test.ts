@@ -23,7 +23,7 @@ globalThis.fetch = (async () => {
 	throw new Error('a test reached for the network');
 }) as typeof fetch;
 
-const { syncRepoAccess, requestRepoSync, repoAccessConfig, REPO_ACCESS } =
+const { syncRepoAccess, requestRepoSync, repoAccessConfig, failureAction, REPO_ACCESS } =
 	await import('./repo-access');
 const { createRepoClient, githubAppConfig, RepoCallError, GITHUB_APP_ID, GITHUB_APP_KEY } =
 	await import('./github-app');
@@ -77,6 +77,7 @@ class MemoryStore implements Store {
 				this.grants.delete(id);
 				audit(a);
 			},
+			lastOutcome: async () => (this.last?.outcome ?? null) as never,
 			finish: async (outcome, detail, a) => {
 				this.last = { outcome, detail };
 				audit(a);
@@ -90,10 +91,12 @@ class MemoryStore implements Store {
 
 let gh: FakeGithub;
 let store: MemoryStore;
+const notices: import('./repo-access').FailureNotice[] = [];
 const sync = () =>
 	syncRepoAccess({
 		config: CFG,
 		store,
+		notify: async (n) => void notices.push(n),
 		client: createRepoClient({ appId: APP_ID, privateKey: KEY.privateKey }, CFG.repo, {
 			fetch: gh.fetch,
 			timeoutMs: 2000
@@ -109,6 +112,7 @@ beforeEach(() => {
 	gh = new FakeGithub('example', 'skin', KEY.publicKey, APP_ID);
 	store = new MemoryStore();
 	logs.length = 0;
+	notices.length = 0;
 });
 
 test('R3 R8: a new member is invited with the configured permission, recorded and audited', async () => {
@@ -507,3 +511,74 @@ for (const limitAs of ['rate', 'invitations'] as const) {
 		assert.equal(store.grants.has('11'), false);
 	});
 }
+
+test('R6: a failing sync emails the operators once per failure streak, and again after a success', async () => {
+	member(11, 'ada');
+	gh.failRead = 'collaborators';
+	assert.equal((await sync())!.outcome, 'failed');
+	assert.equal((await sync())!.outcome, 'failed');
+	assert.equal(notices.length, 1, 'a second failed run in a row sent another email');
+	assert.equal(notices[0].repo, 'example/skin');
+	assert.match(notices[0].detail, /collaborators answered 500/);
+	assert.equal(notices[0].action.kind, 'wait');
+
+	gh.failRead = null;
+	assert.equal((await sync())!.outcome, 'ok');
+	gh.failRead = 'collaborators';
+	await sync();
+	assert.equal(notices.length, 2, 'a new streak after a success sent no email');
+});
+
+test('R6: a failed email never changes the run’s outcome', async () => {
+	member(11, 'ada');
+	gh.failRead = 'collaborators';
+	const r = await syncRepoAccess({
+		config: CFG,
+		store,
+		notify: async () => {
+			throw new Error('smtp down');
+		},
+		client: createRepoClient({ appId: APP_ID, privateKey: KEY.privateKey }, CFG.repo, {
+			fetch: gh.fetch,
+			timeoutMs: 2000
+		})
+	});
+	assert.equal(r!.outcome, 'failed');
+});
+
+test('R6: every failure maps to one action on the site, never to the logs', () => {
+	const cases: [string, string][] = [
+		[
+			"reading the repo's access failed, so nothing was revoked: GitHub collaborators answered 500",
+			'wait'
+		],
+		[
+			"reading the repo's access failed, so nothing was revoked: GitHub collaborators got no answer",
+			'wait'
+		],
+		['the run stopped on a database error', 'wait'],
+		[
+			"reading the repo's access failed, so nothing was revoked: GitHub installation answered 401",
+			'github-app'
+		],
+		[
+			"reading the repo's access failed, so nothing was revoked: GitHub owner answered 404",
+			'github-app'
+		],
+		['revoke ada: GitHub remove collaborator answered 403', 'github-app'],
+		['GitHub invite answered 403 (rate or invitation limit)', 'wait'],
+		[
+			'repo_access supports organization-owned repositories only, and ada is a personal account',
+			'config'
+		],
+		['no active group "example"', 'config'],
+		['repo_grant holds grants made on old/skin, not the configured repo.', 'config']
+	];
+	for (const [detail, kind] of cases) {
+		const a = failureAction(detail);
+		assert.equal(a.kind, kind, detail);
+		assert.doesNotMatch(a.text, /\blogs?\b/i, detail);
+	}
+	assert.match(failureAction('x').text, /Sync now/);
+	assert.match(failureAction('GitHub owner answered 401').text, /GitHub App/);
+});

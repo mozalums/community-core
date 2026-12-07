@@ -13,7 +13,10 @@
 		if (!iso) return { text: 'unknown', young: false };
 		const days = Math.floor((Date.now() - new Date(iso).getTime()) / DAY);
 		if (days < 30)
-			return { text: `created ${days === 1 ? '1 day' : `${days} days`} ago`, young: true };
+			return {
+				text: `created ${days === 1 ? '1 day' : `${days} days`} ago (${day(iso)})`,
+				young: true
+			};
 		return { text: `created ${day(iso)}`, young: false };
 	}
 </script>
@@ -146,10 +149,14 @@
 					<td class="space-y-2">
 						<form method="POST" action="?/approve" use:enhance>
 							<input type="hidden" name="memberId" value={r.memberId} />
+							<input type="hidden" name="requestId" value={r.requestId} />
+							<input type="hidden" name="githubUserId" value={r.githubUserId} />
 							<button type="submit" class={BUTTON}>Approve</button>
 						</form>
 						<form method="POST" action="?/deny" use:enhance class="flex gap-2">
 							<input type="hidden" name="memberId" value={r.memberId} />
+							<input type="hidden" name="requestId" value={r.requestId} />
+							<input type="hidden" name="githubUserId" value={r.githubUserId} />
 							<input
 								name="reason"
 								maxlength="500"
@@ -192,6 +199,8 @@
 							{:else}
 								<form method="POST" action="?/approve" use:enhance>
 									<input type="hidden" name="memberId" value={d.memberId} />
+									<input type="hidden" name="requestId" value={d.requestId} />
+									<input type="hidden" name="githubUserId" value={d.githubUserId} />
 									<button type="submit" class={BUTTON}>Approve</button>
 								</form>
 							{/if}
@@ -231,9 +240,11 @@
 						{/if}
 					</td>
 					<td>
-						{#if m.wanted}
+						{#if m.wanted || m.state}
 							<form method="POST" action="?/remove" use:enhance>
 								<input type="hidden" name="memberId" value={m.id} />
+								<input type="hidden" name="githubUserId" value={m.githubUserId ?? ''} />
+								<input type="hidden" name="requestId" value={m.requestId ?? ''} />
 								<button type="submit" class={BUTTON}>Remove access</button>
 							</form>
 						{/if}

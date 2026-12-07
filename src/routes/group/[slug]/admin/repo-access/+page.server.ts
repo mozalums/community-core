@@ -17,7 +17,8 @@ import {
 	setMode,
 	unblockGithub,
 	type BlockOutcome,
-	type DecisionOutcome
+	type DecisionOutcome,
+	type RemoveOutcome
 } from '$lib/server/repo-access-requests';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 
@@ -53,9 +54,13 @@ const OUTCOME: Record<string, string> = {
 };
 
 // Every decision action: the configured group's admins only, the admin's own
-// identity for the audit row, and the posted member id.
+// identity for the audit row, and the posted member id. Anyone else, an admin
+// of another group included, gets the same 404 an unconfigured group's page
+// does, before the form is read.
 async function decision(event: RequestEvent) {
-	const { group } = await configuredGroup(event.params, event.locals);
+	const { group } = await configuredGroup(event.params, event.locals).catch((e) => {
+		throw (e as { status?: number }).status === 403 ? error(404, 'Not found') : e;
+	});
 	const user = event.locals.user!;
 	const form = await event.request.formData();
 	return {
@@ -67,9 +72,19 @@ async function decision(event: RequestEvent) {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GITHUB_ID = /^[1-9][0-9]{0,18}$/;
 
+// The request and account the form was rendered for; null when the form
+// carries no complete binding, which no decision accepts.
+function binding(form: FormData) {
+	const requestId = String(form.get('requestId') ?? '');
+	const githubUserId = String(form.get('githubUserId') ?? '');
+	return UUID.test(requestId) && GITHUB_ID.test(githubUserId) ? { requestId, githubUserId } : null;
+}
+
+const STALE = 'That request has changed since the page loaded. Reload and try again.';
 const DECIDED: Record<Exclude<DecisionOutcome, 'done' | 'off'>, string> = {
-	gone: 'That request has changed since the page loaded. Reload and try again.',
+	gone: STALE,
 	relinked:
 		'That member has linked a different GitHub account since the denial, so there is nothing to approve. They can request again once the 30 days are up.'
 };
@@ -78,6 +93,13 @@ function decided(out: DecisionOutcome, message: string) {
 	if (out === 'off') throw error(404, 'Not found');
 	return out === 'done' ? { message } : fail(409, { error: DECIDED[out] });
 }
+
+const REMOVED: Record<Exclude<RemoveOutcome, 'off' | 'gone'>, string> = {
+	done: 'Approval removed. Nothing had been granted on GitHub yet.',
+	revoking: 'Access removed. The next sync revokes it on GitHub.',
+	unmanaged:
+		'Approval removed. The sync did not grant this access and will not remove it: remove the collaborator on GitHub.'
+};
 
 const BLOCK_REFUSED: Record<Exclude<BlockOutcome, 'done' | 'off'>, string> = {
 	'bad-login': 'That is not a GitHub login.',
@@ -89,26 +111,31 @@ const BLOCK_REFUSED: Record<Exclude<BlockOutcome, 'done' | 'off'>, string> = {
 
 export const actions: Actions = {
 	approve: async (event) => {
-		const { admin, memberId } = await decision(event);
-		if (!UUID.test(memberId)) return fail(400, { error: 'No request was chosen.' });
+		const { admin, memberId, form } = await decision(event);
+		const bound = binding(form);
+		if (!UUID.test(memberId) || !bound) return fail(400, { error: 'No request was chosen.' });
 		return decided(
-			await approveAccess({ ...admin, memberId }),
+			await approveAccess({ ...admin, memberId, ...bound }),
 			'Approved. The next sync invites them.'
 		);
 	},
 	deny: async (event) => {
 		const { admin, memberId, form } = await decision(event);
-		if (!UUID.test(memberId)) return fail(400, { error: 'No request was chosen.' });
+		const bound = binding(form);
+		if (!UUID.test(memberId) || !bound) return fail(400, { error: 'No request was chosen.' });
 		const reason = String(form.get('reason') ?? '');
-		return decided(await denyAccess({ ...admin, memberId, reason }), 'Denied.');
+		return decided(await denyAccess({ ...admin, memberId, reason, ...bound }), 'Denied.');
 	},
 	remove: async (event) => {
-		const { admin, memberId } = await decision(event);
-		if (!UUID.test(memberId)) return fail(400, { error: 'No member was chosen.' });
-		return decided(
-			await removeAccess({ ...admin, memberId }),
-			'Access removed. The next sync revokes it on GitHub.'
-		);
+		const { admin, memberId, form } = await decision(event);
+		const githubUserId = String(form.get('githubUserId') ?? '');
+		const requestId = String(form.get('requestId') ?? '');
+		if (!UUID.test(memberId) || !GITHUB_ID.test(githubUserId) || (requestId && !UUID.test(requestId)))
+			return fail(400, { error: 'No member was chosen.' });
+		const out = await removeAccess({ ...admin, memberId, githubUserId, requestId: requestId || null });
+		if (out === 'off') throw error(404, 'Not found');
+		if (out === 'gone') return fail(409, { error: STALE });
+		return { message: REMOVED[out] };
 	},
 	mode: async (event) => {
 		const { admin, form } = await decision(event);

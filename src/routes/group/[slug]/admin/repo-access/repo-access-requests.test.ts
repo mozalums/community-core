@@ -117,8 +117,34 @@ mock.module('$lib/server/repo-access', {
 		requestRepoSync: () => {},
 		repoAccessOverview: async () => ({
 			members: [
-				{ id: ID, name: 'Ada', login: 'octocat', state: 'granted', wanted: true },
-				{ id: 'b', name: 'Bob', login: 'bob', state: 'invited', wanted: false }
+				{
+					id: ID,
+					name: 'Ada',
+					login: 'octocat',
+					state: 'granted',
+					wanted: true,
+					githubUserId: '1',
+					requestId: 'req-ada'
+				},
+				{
+					id: 'b',
+					name: 'Bob',
+					login: 'bob',
+					state: 'invited',
+					wanted: false,
+					githubUserId: '2',
+					requestId: null
+				},
+				{
+					id: 'c',
+					name: 'Cy',
+					login: 'cy',
+					state: null,
+					wanted: false,
+					unmanaged: true,
+					githubUserId: '3',
+					requestId: null
+				}
 			],
 			lastRun: null
 		}),
@@ -146,6 +172,8 @@ mock.module('$lib/server/repo-access-requests', {
 			requests: [
 				{
 					memberId: 'r1',
+					requestId: 'req-r1',
+					githubUserId: '101',
 					ref: 'newbie',
 					name: 'Newbie',
 					login: 'fresh-account',
@@ -154,6 +182,8 @@ mock.module('$lib/server/repo-access-requests', {
 				},
 				{
 					memberId: 'r2',
+					requestId: 'req-r2',
+					githubUserId: '102',
 					ref: 'r2',
 					name: 'Unread',
 					login: 'unread',
@@ -164,6 +194,8 @@ mock.module('$lib/server/repo-access-requests', {
 			denied: [
 				{
 					memberId: 'd1',
+					requestId: 'req-d1',
+					githubUserId: '103',
 					ref: 'd1',
 					name: 'Dee',
 					login: 'dee',
@@ -295,12 +327,19 @@ test('F3 R5 R6: the admin page shows the mode, the requests oldest first, remova
 	assert.match(html, /Newbie[\s\S]*Unread[\s\S]*unknown/);
 	assert.match(
 		html,
-		/action="\?\/approve"[\s\S]*value="r1"[\s\S]*action="\?\/deny"[\s\S]*name="reason"/
+		/action="\?\/approve"[\s\S]*value="r1"[\s\S]*name="requestId" value="req-r1"[\s\S]*name="githubUserId" value="101"[\s\S]*action="\?\/deny"[\s\S]*name="requestId" value="req-r1"[\s\S]*name="githubUserId" value="101"[\s\S]*name="reason"/
 	);
-	assert.match(html, /data-denied[\s\S]*Dee[\s\S]*not yet[\s\S]*action="\?\/approve"/);
+	assert.match(
+		html,
+		/data-denied[\s\S]*Dee[\s\S]*not yet[\s\S]*action="\?\/approve"[\s\S]*value="req-d1"/
+	);
 	assert.match(html, /Ada[\s\S]*Collaborator[\s\S]*action="\?\/remove"[\s\S]*Remove access/);
 	assert.match(html, /Bob[\s\S]*Being removed/);
-	assert.equal(html.match(/Remove access/g)?.length, 1);
+	// Ada (an approval and a grant) and Bob (a grant whose approval is gone);
+	// Cy's access is not the sync's, so the row points at GitHub instead.
+	assert.equal(html.match(/Remove access/g)?.length, 2);
+	assert.match(html, /name="githubUserId" value="1"[\s\S]*name="requestId" value="req-ada"/);
+	assert.match(html, /Cy[\s\S]*Not managed by sync[\s\S]*Manage on GitHub/);
 	assert.match(html, /data-block-member[\s\S]*name="memberId"[\s\S]*Block member/);
 	assert.match(html, /data-block-login[\s\S]*name="login"[\s\S]*Block GitHub account/);
 	assert.match(
@@ -326,4 +365,21 @@ test('F3 R1 R2 R7: the docs describe the tables, the mode, requests, blocks and 
 	assert.match(features, /Require two-factor authentication/);
 	for (const word of ['automatic', 'confirmed', '30 days', 'Remove access', 'Block', 'unlinks'])
 		assert.match(features, new RegExp(word), word);
+});
+
+test('audit F3 R5: a young account shows its creation date as well as its age', async () => {
+  const data = await page.load(event('/group/example/admin/repo-access', ADMIN as never));
+  const html = render(AdminPage, { props: { data, form: null } as never }).body;
+  const row = html.match(/data-request="r1"[\s\S]*?<\/tr>/)![0];
+  assert.match(row, /created 3 days ago/);
+  assert.match(row, new RegExp(data.requests[0].githubCreatedAt!.slice(0, 10)),
+    'the account creation date is missing from its request row');
+});
+
+test('audit F3 R5: a grant without an approval still has a Remove access control', async () => {
+  const data = await page.load(event('/group/example/admin/repo-access', ADMIN as never));
+  const html = render(AdminPage, { props: { data, form: null } as never }).body;
+  const row = html.match(/<tr[^>]*>\s*<td[^>]*>Bob<\/td>[\s\S]*?<\/tr>/)![0];
+  assert.match(row, /Being removed/);
+  assert.match(row, /Remove access/);
 });

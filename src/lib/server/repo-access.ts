@@ -1047,8 +1047,12 @@ export async function grantStateFor(
 
 // `unmanaged`: no grant, and a run found the account holding access this
 // feature could not prove it granted (repo-access.grant-unconfirmed), so the
-// sync will neither invite nor remove them. `wanted`: the sync wants this
-// member; a row with a grant and without it is one the next run revokes.
+// sync will neither invite nor remove them. Such a row stays listed with or
+// without an approval, because the access stays on GitHub until someone
+// removes it there. `wanted`: the sync wants this member; a row with a grant
+// and without it is one the next run revokes. `githubUserId` and `requestId`
+// (the approval, when there is one) are what the row's Remove access form
+// names, so it acts on the account and approval the admin saw.
 export type LinkedMemberRow = {
 	id: string;
 	name: string;
@@ -1056,6 +1060,8 @@ export type LinkedMemberRow = {
 	state: GrantState | null;
 	unmanaged?: boolean;
 	wanted?: boolean;
+	githubUserId?: string;
+	requestId?: string | null;
 };
 
 export async function repoAccessOverview(
@@ -1067,20 +1073,26 @@ export async function repoAccessOverview(
 }> {
 	const { query } = await pg();
 	const members = await query<LinkedMemberRow>(
-		`SELECT m.id, coalesce(m.name, '') AS name, m.github_login AS login, g.state,
-		        ${WANTED_SQL} AS wanted,
-		        g.state IS NULL AND EXISTS (
-		          SELECT 1 FROM audit_event a
-		           WHERE a.group_id = m.group_id AND a.action = 'repo-access.grant-unconfirmed'
-		             AND a.meta->>'githubUserId' = m.github_user_id::text
-		             AND lower(a.meta->>'repo') = lower($2)
-		        ) AS unmanaged
-		   FROM member m LEFT JOIN repo_grant g
-		     ON g.github_user_id = m.github_user_id AND lower(g.repo) = lower($2)
-		    AND g.revoked_at IS NULL
-		  WHERE m.group_id = $1 AND m.status = 'active' AND m.github_user_id IS NOT NULL
-		    AND (g.state IS NOT NULL OR ${WANTED_SQL})
-		  ORDER BY lower(coalesce(m.name, '')), m.id`,
+		`SELECT id, name, login, state, wanted, unmanaged, "githubUserId", "requestId" FROM (
+		   SELECT m.id, coalesce(m.name, '') AS name, m.github_login AS login, g.state,
+		          ${WANTED_SQL} AS wanted,
+		          g.state IS NULL AND EXISTS (
+		            SELECT 1 FROM audit_event a
+		             WHERE a.group_id = m.group_id AND a.action = 'repo-access.grant-unconfirmed'
+		               AND a.meta->>'githubUserId' = m.github_user_id::text
+		               AND lower(a.meta->>'repo') = lower($2)
+		          ) AS unmanaged,
+		          m.github_user_id::text AS "githubUserId",
+		          (SELECT r.id FROM repo_access_request r
+		            WHERE r.member_id = m.id AND r.github_user_id = m.github_user_id
+		              AND r.state = 'approved') AS "requestId"
+		     FROM member m LEFT JOIN repo_grant g
+		       ON g.github_user_id = m.github_user_id AND lower(g.repo) = lower($2)
+		      AND g.revoked_at IS NULL
+		    WHERE m.group_id = $1 AND m.status = 'active' AND m.github_user_id IS NOT NULL
+		 ) x
+		  WHERE state IS NOT NULL OR wanted OR unmanaged
+		  ORDER BY lower(name), id`,
 		[groupId, repo]
 	);
 	const last = await query<{ at: Date; outcome: string; detail: string | null }>(

@@ -231,6 +231,7 @@ export async function requestAccess(
 			   (member_id, github_user_id, state, requested_at, decided_at, decided_by, reason, github_created_at)
 			 VALUES ($1, $2, $3, now(), CASE WHEN $4 THEN now() END, CASE WHEN $4 THEN $5 END, NULL, $6)
 			 ON CONFLICT (member_id) DO UPDATE SET
+			   id = gen_random_uuid(),
 			   github_user_id = EXCLUDED.github_user_id, state = EXCLUDED.state,
 			   requested_at = now(), decided_at = EXCLUDED.decided_at,
 			   decided_by = EXCLUDED.decided_by, reason = NULL,
@@ -351,7 +352,13 @@ export type AdminInput = {
 	user: Owner;
 };
 
+// The request an admin's form was rendered for: its incarnation and the
+// GitHub id it names. A decision lands only on that request, so a cancel,
+// relink or new request between page load and submit cannot retarget it.
+export type DecisionBinding = { requestId: string; githubUserId: string };
+
 type DecisionRow = {
+	id: string;
 	state: AccessRequest['state'];
 	req_uid: string;
 	member_uid: string | null;
@@ -364,7 +371,7 @@ type DecisionRow = {
 async function lockRequest(c: Client, group: Group, memberId: string): Promise<DecisionRow | null> {
 	await c.query(GROUP_LOCK_SQL, [group.id]);
 	const { rows } = await c.query<DecisionRow>(
-		`SELECT r.state, r.github_user_id::text AS req_uid, m.github_user_id::text AS member_uid,
+		`SELECT r.id, r.state, r.github_user_id::text AS req_uid, m.github_user_id::text AS member_uid,
 		        m.github_login AS login, m.status, m.ident_subject, m.email
 		   FROM repo_access_request r JOIN member m ON m.id = r.member_id
 		  WHERE r.member_id = $1 AND m.group_id = $2
@@ -374,19 +381,22 @@ async function lockRequest(c: Client, group: Group, memberId: string): Promise<D
 	return rows[0] ?? null;
 }
 
+const bound = (row: DecisionRow | null, b: DecisionBinding): row is DecisionRow =>
+	!!row && row.id === b.requestId && row.req_uid === b.githubUserId;
+
 export type DecisionOutcome = 'off' | 'gone' | 'relinked' | 'done';
 
 // Approves a waiting request, or a denied one at any time. Only for the id the
 // member still links: a denial made for another account approves nothing.
 export async function approveAccess(
-	a: AdminInput & { memberId: string },
+	a: AdminInput & { memberId: string } & DecisionBinding,
 	deps: Deps = {}
 ): Promise<DecisionOutcome> {
 	const cfg = configFor(a.group, deps);
 	if (!cfg) return 'off';
 	const out = await withTransaction(async (c): Promise<DecisionOutcome> => {
 		const row = await lockRequest(c, a.group, a.memberId);
-		if (!row || row.state === 'approved' || row.status !== 'active') return 'gone';
+		if (!bound(row, a) || row.state === 'approved' || row.status !== 'active') return 'gone';
 		if (row.member_uid !== row.req_uid) return 'relinked';
 		await c.query(
 			`UPDATE repo_access_request
@@ -424,7 +434,7 @@ const cleanReason = (s: string | null | undefined) => {
 };
 
 export async function denyAccess(
-	a: AdminInput & { memberId: string; reason?: string | null },
+	a: AdminInput & { memberId: string; reason?: string | null } & DecisionBinding,
 	deps: Deps = {}
 ): Promise<DecisionOutcome> {
 	const cfg = configFor(a.group, deps);
@@ -432,7 +442,7 @@ export async function denyAccess(
 	const reason = cleanReason(a.reason);
 	return withTransaction(async (c): Promise<DecisionOutcome> => {
 		const row = await lockRequest(c, a.group, a.memberId);
-		if (!row || row.state !== 'requested') return 'gone';
+		if (!bound(row, a) || row.state !== 'requested') return 'gone';
 		await c.query(
 			`UPDATE repo_access_request
 			    SET state = 'denied', decided_at = now(), decided_by = $2, reason = $3
@@ -463,30 +473,64 @@ export async function denyAccess(
 
 // Ends one member's access without blocking them: the approval goes, the next
 // sync revokes what it granted, and the member may request again at once.
+//
+// The form names the account its row showed and, when the row had one, the
+// approval. With no approval shown it deletes nothing and only asks for a
+// sync, so a grant left behind is revoked; an approval made since the page
+// loaded is left alone. Access the sync could not prove it granted stays
+// untouched: `unmanaged` tells the admin it has to be removed on GitHub.
+export type RemoveOutcome = 'off' | 'gone' | 'done' | 'revoking' | 'unmanaged';
+
 export async function removeAccess(
-	a: AdminInput & { memberId: string },
+	a: AdminInput & { memberId: string; githubUserId: string; requestId: string | null },
 	deps: Deps = {}
-): Promise<DecisionOutcome> {
+): Promise<RemoveOutcome> {
 	const cfg = configFor(a.group, deps);
 	if (!cfg) return 'off';
-	const out = await withTransaction(async (c): Promise<DecisionOutcome> => {
-		const row = await lockRequest(c, a.group, a.memberId);
-		if (!row || row.state !== 'approved') return 'gone';
-		await c.query(`DELETE FROM repo_access_request WHERE member_id = $1`, [a.memberId]);
-		await auditIn(
-			c,
-			entry(
-				a.group,
-				cfg,
-				a.actor,
-				'repo-access.removed',
-				{ memberId: a.memberId, githubUserId: row.req_uid, login: row.login },
-				a.memberId
-			)
+	const out = await withTransaction(async (c): Promise<RemoveOutcome> => {
+		await c.query(GROUP_LOCK_SQL, [a.group.id]);
+		const { rows: members } = await c.query<{ uid: string | null }>(
+			`SELECT github_user_id::text AS uid FROM member
+			  WHERE group_id = $1 AND id = $2 FOR UPDATE`,
+			[a.group.id, a.memberId]
 		);
-		return 'done';
+		if (members[0]?.uid !== a.githubUserId) return 'gone';
+		const row = await lockRequest(c, a.group, a.memberId);
+		const shown = a.requestId ? { requestId: a.requestId, githubUserId: a.githubUserId } : null;
+		// An approval goes only when it is the one the row showed; with none
+		// shown, any request present now arrived after the page loaded.
+		if (row?.state === 'approved' ? !shown || !bound(row, shown) : row && shown) return 'gone';
+		if (row?.state === 'approved') {
+			await c.query(`DELETE FROM repo_access_request WHERE member_id = $1`, [a.memberId]);
+			await auditIn(
+				c,
+				entry(
+					a.group,
+					cfg,
+					a.actor,
+					'repo-access.removed',
+					{ memberId: a.memberId, githubUserId: row.req_uid, login: row.login },
+					a.memberId
+				)
+			);
+		}
+		const { rows: held } = await c.query<{ granted: boolean; unmanaged: boolean }>(
+			`SELECT EXISTS (
+			          SELECT 1 FROM repo_grant
+			           WHERE github_user_id = $1::bigint AND lower(repo) = lower($2) AND revoked_at IS NULL
+			        ) AS granted,
+			        EXISTS (
+			          SELECT 1 FROM audit_event
+			           WHERE group_id = $3 AND action = 'repo-access.grant-unconfirmed'
+			             AND meta->>'githubUserId' = $1::bigint::text AND lower(meta->>'repo') = lower($2)
+			        ) AS unmanaged`,
+			[a.githubUserId, cfg.repo, a.group.id]
+		);
+		if (held[0].granted) return 'revoking';
+		if (held[0].unmanaged) return 'unmanaged';
+		return row ? 'done' : 'gone';
 	});
-	if (out === 'done') syncOf(deps)('repo-access-removed');
+	if (out === 'revoking' || out === 'done') syncOf(deps)('repo-access-removed');
 	return out;
 }
 
@@ -597,12 +641,14 @@ export async function blockGithub(
 			repo: cfg.repo
 		});
 		await c.query(
-			`INSERT INTO github_block (group_id, member_id, github_user_id, github_login, blocked_by, reason)
-			 VALUES ($1, $2, $3, $4, $5, $6)`,
+			`INSERT INTO github_block
+			   (group_id, member_id, github_user_id, account_id, github_login, blocked_by, reason)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 			[
 				a.group.id,
 				'memberId' in target ? target.memberId : null,
 				'githubUserId' in target ? target.githubUserId : null,
+				account?.id ?? unlinked[0]?.githubUserId ?? null,
 				login,
 				a.actor.actorSubject ?? a.actor.actorEmail ?? 'unknown',
 				reason
@@ -648,7 +694,7 @@ export async function unblockGithub(
 			reason: string | null;
 		}>(
 			`DELETE FROM github_block WHERE id = $1 AND group_id = $2
-			 RETURNING member_id, github_user_id::text AS uid, github_login, reason`,
+			 RETURNING member_id, coalesce(github_user_id, account_id)::text AS uid, github_login, reason`,
 			[a.blockId, a.group.id]
 		);
 		const b = rows[0];
@@ -677,7 +723,7 @@ export async function unblockGithub(
 // The admin page
 // ---------------------------------------------------------------------------
 
-export type PendingRequest = {
+export type PendingRequest = DecisionBinding & {
 	memberId: string;
 	ref: string;
 	name: string;
@@ -685,7 +731,7 @@ export type PendingRequest = {
 	githubCreatedAt: string | null;
 	requestedAt: string;
 };
-export type DeniedRequest = {
+export type DeniedRequest = DecisionBinding & {
 	memberId: string;
 	ref: string;
 	name: string;
@@ -726,13 +772,16 @@ export async function repoAccessAdminView(
 		),
 		query<{
 			member_id: string;
+			id: string;
+			uid: string;
 			ref: string;
 			name: string;
 			login: string | null;
 			github_created_at: Date | null;
 			requested_at: Date;
 		}>(
-			`SELECT r.member_id, coalesce(m.username, m.id::text) AS ref, coalesce(m.name, '') AS name,
+			`SELECT r.member_id, r.id, r.github_user_id::text AS uid,
+			        coalesce(m.username, m.id::text) AS ref, coalesce(m.name, '') AS name,
 			        m.github_login AS login, r.github_created_at, r.requested_at
 			   FROM repo_access_request r JOIN member m ON m.id = r.member_id
 			  WHERE m.group_id = $1 AND m.status = 'active' AND r.state = 'requested'
@@ -741,6 +790,8 @@ export async function repoAccessAdminView(
 		),
 		query<{
 			member_id: string;
+			id: string;
+			uid: string;
 			ref: string;
 			name: string;
 			login: string | null;
@@ -748,7 +799,8 @@ export async function repoAccessAdminView(
 			reason: string | null;
 			relinked: boolean;
 		}>(
-			`SELECT r.member_id, coalesce(m.username, m.id::text) AS ref, coalesce(m.name, '') AS name,
+			`SELECT r.member_id, r.id, r.github_user_id::text AS uid,
+			        coalesce(m.username, m.id::text) AS ref, coalesce(m.name, '') AS name,
 			        m.github_login AS login, r.decided_at, r.reason,
 			        m.github_user_id IS DISTINCT FROM r.github_user_id AS relinked
 			   FROM repo_access_request r JOIN member m ON m.id = r.member_id
@@ -783,6 +835,8 @@ export async function repoAccessAdminView(
 		modeSetBy: mode.rows[0]?.changed_by ?? null,
 		requests: requests.rows.map((r) => ({
 			memberId: r.member_id,
+			requestId: r.id,
+			githubUserId: r.uid,
 			ref: r.ref,
 			name: r.name,
 			login: r.login,
@@ -791,6 +845,8 @@ export async function repoAccessAdminView(
 		})),
 		denied: denied.rows.map((r) => ({
 			memberId: r.member_id,
+			requestId: r.id,
+			githubUserId: r.uid,
 			ref: r.ref,
 			name: r.name,
 			login: r.login,

@@ -220,6 +220,8 @@ function post(user: typeof OUTSIDER | null) {
 	body.set('memberId', '00000000-0000-4000-8000-0000000000dd');
 	body.set('blockId', '00000000-0000-4000-8000-0000000000ee');
 	body.set('mode', 'automatic');
+	body.set('requestId', '00000000-0000-4000-8000-0000000000ff');
+	body.set('githubUserId', '4242');
 	const url = new URL(`http://localhost/group/${GROUP.slug}/admin`);
 	return {
 		params: { slug: GROUP.slug, id: MEMBER.id },
@@ -232,6 +234,12 @@ function post(user: typeof OUTSIDER | null) {
 function is403(e: unknown): boolean {
 	return (e as { status?: number }).status === 403;
 }
+
+// The repo access decisions answer anyone but the configured group's admins
+// with the 404 an unconfigured group's page gives, so another group's admin
+// cannot tell the page is there.
+const HIDDEN = /^group\/\[slug\]\/admin\/repo-access \?\/(approve|deny|remove|mode|block|unblock)$/;
+const is404 = (e: unknown) => (e as { status?: number }).status === 404;
 
 type Handler = (event: ReturnType<typeof post>) => Promise<unknown>;
 
@@ -292,7 +300,7 @@ for (const { name, run } of handlers) {
 	test(`${name} refuses a signed-in outsider and writes nothing`, async () => {
 		admin = false;
 		resetWrites();
-		await assert.rejects(() => run(post(OUTSIDER)), is403);
+		await assert.rejects(() => run(post(OUTSIDER)), HIDDEN.test(name) ? is404 : is403);
 		assert.equal(writeCount(), 0, 'a side effect landed for a caller that was refused');
 	});
 

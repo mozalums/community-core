@@ -235,6 +235,21 @@ const own = (action: string, m: Member, as: User = m.user) =>
 const adminDo = (action: string, fields: Record<string, string>, as = ADMIN, slug = SLUG) =>
 	page.actions[action](event(slug, as, '/admin/repo-access', fields));
 
+// The fields the admin page renders into a member's decision or removal form:
+// the request it showed and the account it named.
+async function shown(m: Member): Promise<Record<string, string>> {
+	const data = await page.load(event(SLUG, ADMIN, '/admin/repo-access'));
+	type Row = { memberId?: string; id?: string; requestId?: string | null; githubUserId?: string };
+	const rows: Row[] = [...data.requests, ...data.denied, ...data.members];
+	const row = rows.find((r) => (r.memberId ?? r.id) === m.id);
+	assert.ok(row, `the admin page shows no row for ${m.login}`);
+	return {
+		memberId: m.id,
+		requestId: row.requestId ?? '',
+		githubUserId: row.githubUserId ?? ''
+	};
+}
+
 async function catching(p: Promise<unknown>): Promise<unknown> {
 	try {
 		return await p;
@@ -465,7 +480,7 @@ test(
 		await sync();
 		assert.ok(!invited(m), 'a waiting request was invited');
 
-		assert.deepEqual(await adminDo('approve', { memberId: m.id }), {
+		assert.deepEqual(await adminDo('approve', await shown(m)), {
 			message: 'Approved. The next sync invites them.'
 		});
 		await sync();
@@ -503,7 +518,7 @@ test(
 		const m = await member('denied', 501);
 		await link(m);
 		await own('requestRepoAccess', m);
-		assert.deepEqual(await adminDo('deny', { memberId: m.id, reason: 'Not a contributor yet' }), {
+		assert.deepEqual(await adminDo('deny', { ...(await shown(m)), reason: 'Not a contributor yet' }), {
 			message: 'Denied.'
 		});
 		await sync();
@@ -530,9 +545,9 @@ test(
 		assert.deepEqual(await own('requestRepoAccess', m), { repoMessage: 'Requested.' });
 
 		// An admin approves a denial at any time, with no new request.
-		await adminDo('deny', { memberId: m.id });
+		await adminDo('deny', await shown(m));
 		assert.equal((await request(m))?.state, 'denied');
-		assert.deepEqual(await adminDo('approve', { memberId: m.id }), {
+		assert.deepEqual(await adminDo('approve', await shown(m)), {
 			message: 'Approved. The next sync invites them.'
 		});
 		await sync();
@@ -549,7 +564,7 @@ test('F3 R4 R8: cancel and give up revoke without a cooldown', opts, async () =>
 	assert.equal(await request(m), null);
 	assert.deepEqual(await own('requestRepoAccess', m), { repoMessage: 'Requested.' });
 
-	await adminDo('approve', { memberId: m.id });
+	await adminDo('approve', await shown(m));
 	await sync();
 	assert.ok(invited(m));
 	const out = await own('giveUpRepoAccess', m);
@@ -569,12 +584,12 @@ test(
 		const m = await member('removed', 651);
 		await link(m);
 		await own('requestRepoAccess', m);
-		await adminDo('approve', { memberId: m.id });
+		await adminDo('approve', await shown(m));
 		await sync();
 		gh.accept(m.gid);
 		await sync();
 		assert.match(
-			((await adminDo('remove', { memberId: m.id })) as { message: string }).message,
+			((await adminDo('remove', await shown(m))) as { message: string }).message,
 			/Access removed/
 		);
 		await sync();
@@ -592,7 +607,7 @@ test(
 		const a = await member('switcher', 701);
 		await link(a);
 		await own('requestRepoAccess', a);
-		await adminDo('approve', { memberId: a.id });
+		await adminDo('approve', await shown(a));
 		await sync();
 		assert.ok(invited(a));
 
@@ -616,7 +631,7 @@ test(
 		const d = await member('denied-switcher', 711);
 		await link(d);
 		await own('requestRepoAccess', d);
-		await adminDo('deny', { memberId: d.id });
+		await adminDo('deny', await shown(d));
 		await link(d, 712, 'denied-alt');
 		assert.deepEqual(await request(d), {
 			state: 'denied',
@@ -626,7 +641,7 @@ test(
 		});
 		assert.equal(status(await own('requestRepoAccess', d)), 409, 'relinking escaped the cooldown');
 		// The denial was for the old account, so there is nothing to approve now.
-		assert.equal(status(await adminDo('approve', { memberId: d.id })), 409);
+		assert.equal(status(await adminDo('approve', await shown(d))), 409);
 		await sync();
 		assert.ok(!invited(d, 712));
 
@@ -723,7 +738,7 @@ test(
 		const m = await member('blocked-member', 901);
 		await link(m);
 		await own('requestRepoAccess', m);
-		await adminDo('approve', { memberId: m.id });
+		await adminDo('approve', await shown(m));
 		await sync();
 		assert.ok(invited(m));
 
@@ -764,7 +779,7 @@ test(
 		const other = await member('wants-that-id', 1002);
 		await link(m);
 		await own('requestRepoAccess', m);
-		await adminDo('approve', { memberId: m.id });
+		await adminDo('approve', await shown(m));
 		await sync();
 		assert.ok(invited(m));
 
@@ -822,7 +837,7 @@ test('F3 R6 R8: unblock restores nothing', opts, async () => {
 	const m = await member('unblocked', 1101);
 	await link(m);
 	await own('requestRepoAccess', m);
-	await adminDo('approve', { memberId: m.id });
+	await adminDo('approve', await shown(m));
 	await adminDo('block', { memberId: m.id });
 	await sync();
 	const { rows } = await pool!.query<{ id: string }>(`SELECT id FROM github_block`);
@@ -850,7 +865,7 @@ test('F3 R7: an admin approving their own request is allowed and marked self', o
 	const m: Member = { id: me.rows[0].id, user: ADMIN, gid: 1201, login: 'the-admin' };
 	await link(m);
 	await own('requestRepoAccess', m);
-	await adminDo('approve', { memberId: m.id });
+	await adminDo('approve', await shown(m));
 	const [a] = await audits('repo-access.approved');
 	assert.equal(a.meta.self, true);
 });
@@ -859,8 +874,9 @@ test('F3 R8: an admin of another group gets 404 on every new action', opts, asyn
 	const m = await member('guarded', 1301);
 	await link(m);
 	await own('requestRepoAccess', m);
+	// A complete form, as this group's own admin would post it.
 	const fields = {
-		memberId: m.id,
+		...(await shown(m)),
 		mode: 'automatic',
 		login: 'guarded',
 		blockId: m.id,
@@ -870,7 +886,7 @@ test('F3 R8: an admin of another group gets 404 on every new action', opts, asyn
 		const out = await catching(adminDo(action, fields, OTHER_ADMIN, OTHER_SLUG));
 		assert.equal(status(out), 404, `${action} answered ${status(out)}`);
 		const cross = await catching(adminDo(action, fields, OTHER_ADMIN, SLUG));
-		assert.equal(status(cross), 403, `${action} on this group answered ${status(cross)}`);
+		assert.equal(status(cross), 404, `${action} on this group answered ${status(cross)}`);
 	}
 	assert.equal((await request(m))?.state, 'requested');
 	assert.equal((await pool!.query(`SELECT 1 FROM github_block`)).rowCount, 0);
@@ -906,3 +922,185 @@ test('F3 R4 R8: the request action is rate-limited to 10 per member per hour', o
 	assert.equal(status(out), 429);
 	assert.equal(await request(m), null);
 });
+
+test(
+	'F3 R5: a decision lands only on the request and account its form showed',
+	opts,
+	async () => {
+		const m = await member('bound', 1701);
+		await link(m);
+		await own('requestRepoAccess', m);
+		const first = await shown(m);
+		// No binding, or half of one, is refused outright.
+		for (const action of ['approve', 'deny']) {
+			assert.equal(status(await adminDo(action, { memberId: m.id })), 400);
+			const { githubUserId: _, ...noId } = first;
+			assert.equal(status(await adminDo(action, noId)), 400);
+		}
+		// Cancel and request again for the same account: a new incarnation, so the
+		// old form is stale even though the account matches.
+		await own('cancelRepoAccess', m);
+		await own('requestRepoAccess', m);
+		assert.equal(status(await adminDo('deny', first)), 409);
+		assert.equal(status(await adminDo('approve', first)), 409);
+		assert.equal((await request(m))?.state, 'requested');
+		// A fresh form decides.
+		assert.deepEqual(await adminDo('approve', await shown(m)), {
+			message: 'Approved. The next sync invites them.'
+		});
+		await sync();
+		assert.ok(invited(m));
+		// Remove access with the approval it showed; a form from before a
+		// re-approval is stale.
+		const approved = await shown(m);
+		await own('giveUpRepoAccess', m);
+		await own('requestRepoAccess', m);
+		await adminDo('approve', await shown(m));
+		assert.equal(status(await adminDo('remove', approved)), 409);
+		assert.equal((await request(m))?.state, 'approved');
+		assert.match(
+			((await adminDo('remove', await shown(m))) as { message: string }).message,
+			/Access removed/
+		);
+		assert.equal(await request(m), null);
+	}
+);
+
+test(
+	'F3 R5: Remove access on a grant whose approval is gone only asks for the sync',
+	opts,
+	async () => {
+		const m = await member('leftover', 1702);
+		await link(m);
+		await own('requestRepoAccess', m);
+		await adminDo('approve', await shown(m));
+		await sync();
+		assert.ok(invited(m));
+		// The approval goes without a sync running, so the grant is still there.
+		await pool!.query(`DELETE FROM repo_access_request WHERE member_id = $1`, [m.id]);
+		const leftover = await shown(m);
+		assert.equal(leftover.requestId, '');
+		// A new approval made after the page loaded is not the form's to remove.
+		// Written directly: the request and approve actions would each start a
+		// sync, which revokes the leftover grant before the form is posted.
+		await pool!.query(
+			`INSERT INTO repo_access_request (member_id, github_user_id, state, decided_at, decided_by)
+			 VALUES ($1, $2, 'approved', now(), $3)`,
+			[m.id, m.gid, ADMIN.subject]
+		);
+		assert.equal(status(await adminDo('remove', leftover)), 409);
+		assert.equal((await request(m))?.state, 'approved');
+		await pool!.query(`DELETE FROM repo_access_request WHERE member_id = $1`, [m.id]);
+		assert.match(
+			((await adminDo('remove', leftover)) as { message: string }).message,
+			/next sync revokes/
+		);
+		await sync();
+		assert.ok(!gh.collaborators.has(m.gid) && !invited(m), 'the leftover grant was not revoked');
+	}
+);
+
+test('audit F3 R5: an old approval form cannot approve a replacement request for another account', opts, async () => {
+  const m = await member('old-request', 1606);
+  await link(m);
+  await own('requestRepoAccess', m);
+  const viewed = await page.load(event(SLUG, ADMIN, '/admin/repo-access'));
+  assert.equal(viewed.requests[0].login, 'old-request');
+  const oldForm = { memberId: viewed.requests[0].memberId };
+  await link(m, 1607, 'replacement-account');
+  await own('requestRepoAccess', m);
+  await catching(page.actions.approve(event(SLUG, ADMIN, '/admin/repo-access', oldForm)));
+  await sync();
+  assert.equal(invited(m, 1607), false,
+    'the admin reviewed account 1606, but the old form approved and invited account 1607');
+  assert.equal((await request(m))?.state, 'requested');
+});
+
+test('audit F3 R3 R5: removing approval preserves visibility of unmanaged access', opts, async () => {
+  const m = await member('unmanaged-audit', 1604);
+  await link(m);
+  await sync();
+  await requestAccess({ group: groups[SLUG], memberId: m.id, owner: m.user,
+    actor: { actorSubject: m.user.subject, actorEmail: m.user.email } },
+    { cfg: { repo: REPO, group: SLUG, permission: 'pull', mode: 'automatic' },
+      client: null, sync: () => {} });
+  await pool!.query(`INSERT INTO repo_grant (github_user_id, login, state, repo, invited_at)
+    VALUES ($1, $2, 'invited', $3, NULL)`, [m.gid, m.login, REPO]);
+  gh.collaborators.set(m.gid, { id: m.gid, login: m.login, role: 'read' });
+  await sync();
+  const before = await page.load(event(SLUG, ADMIN, '/admin/repo-access'));
+  assert.equal(before.members.find((x: { id: string }) => x.id === m.id)?.unmanaged, true);
+  await adminDo('remove', { memberId: m.id });
+  await sync();
+  assert.equal(gh.collaborators.has(m.gid), true, 'F2 must leave unowned access alone');
+  const after = await page.load(event(SLUG, ADMIN, '/admin/repo-access'));
+  assert.equal(after.members.find((x: { id: string }) => x.id === m.id)?.unmanaged, true,
+    'the admin must still see the access that needs removal on GitHub');
+});
+
+test('audit F3 R7: member unblock retains the account identity from the block', opts, async () => {
+  const m = await member('unblock-audit', 1601);
+  await link(m);
+  await adminDo('block', { memberId: m.id, reason: 'review reason' });
+  const { rows } = await pool!.query(`SELECT id FROM github_block WHERE member_id = $1`, [m.id]);
+  await adminDo('unblock', { blockId: rows[0].id });
+  const [a] = await audits('repo-access.unblocked');
+  assert.equal(a.actor_subject, ADMIN.subject);
+  assert.equal(a.meta.repo, REPO);
+  assert.equal(a.meta.memberId, m.id);
+  assert.equal(a.meta.login, m.login);
+  assert.equal(a.meta.reason, 'review reason');
+  assert.equal(a.meta.githubUserId, String(m.gid));
+});
+
+test('audit F3 R4 R7: dropping a request records the account login it belonged to', opts, async () => {
+  const m = await member('drop-audit', 1602);
+  await link(m);
+  await own('requestRepoAccess', m);
+  await link(m, 1603, 'drop-audit-new');
+  const [a] = await audits('repo-access.request-dropped');
+  assert.equal(a.meta.repo, REPO);
+  assert.equal(a.meta.memberId, m.id);
+  assert.equal(a.meta.githubUserId, '1602');
+  assert.equal(a.meta.login, 'drop-audit');
+});
+
+test('audit F3 R8: another group admin gets 404 on every new action for the configured group', opts, async () => {
+  const m = await member('cross-group-audit', 1605);
+  const fields = { memberId: m.id, mode: 'automatic', login: m.login, blockId: m.id };
+  const observed: Record<string, number> = {};
+  for (const action of ['approve', 'deny', 'remove', 'mode', 'block', 'unblock']) {
+    observed[action] = status(await catching(adminDo(action, fields, OTHER_ADMIN, SLUG)));
+  }
+  assert.deepEqual(observed, { approve: 404, deny: 404, remove: 404, mode: 404, block: 404, unblock: 404 });
+});
+
+test(
+	'F3 R3 R5: removing the approval of unmanaged access deletes it, keeps the row, and touches GitHub not at all',
+	opts,
+	async () => {
+		const m = await member('unmanaged-removed', 1703);
+		await link(m);
+		await own('requestRepoAccess', m);
+		await adminDo('approve', await shown(m));
+		await pool!.query(`DELETE FROM repo_grant`);
+		await pool!.query(`INSERT INTO repo_grant (github_user_id, login, state, repo, invited_at)
+		  VALUES ($1, $2, 'invited', $3, NULL)`, [m.gid, m.login, REPO]);
+		gh.collaborators.set(m.gid, { id: m.gid, login: m.login, role: 'read' });
+		await sync();
+		const form = await shown(m);
+		assert.notEqual(form.requestId, '');
+		assert.match(
+			((await adminDo('remove', form)) as { message: string }).message,
+			/remove the collaborator on GitHub/
+		);
+		assert.equal(await request(m), null);
+		await sync();
+		assert.equal(gh.collaborators.has(m.gid), true);
+		const after = await page.load(event(SLUG, ADMIN, '/admin/repo-access'));
+		const row = after.members.find((x: { id: string }) => x.id === m.id);
+		assert.equal(row?.unmanaged, true);
+		assert.equal(row?.wanted, false);
+		assert.equal(row?.requestId, null);
+	}
+);

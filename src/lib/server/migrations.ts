@@ -1175,11 +1175,17 @@ export const MIGRATIONS: Migration[] = [
 		// group at all. repo_access_mode is the mode a group admin set, which
 		// overrides the skin's. Every grant the sync already made becomes an
 		// approval, so deploying this revokes nobody.
+		//
+		// repo_access_request.id is new on every request, so an admin's decision
+		// names the request it was shown and cannot land on a replacement.
+		// github_block.account_id is the GitHub id the block knew when it was
+		// made, kept apart from github_user_id, which is the block's target.
 		version: 26,
 		name: 'repo_access_requests',
 		sql: /* sql */ `
 			CREATE TABLE IF NOT EXISTS repo_access_request (
 				member_id         uuid PRIMARY KEY REFERENCES member(id) ON DELETE CASCADE,
+				id                uuid NOT NULL DEFAULT gen_random_uuid(),
 				github_user_id    bigint NOT NULL,
 				state             text NOT NULL CHECK (state IN ('requested', 'approved', 'denied')),
 				requested_at      timestamptz NOT NULL DEFAULT now(),
@@ -1193,6 +1199,7 @@ export const MIGRATIONS: Migration[] = [
 				group_id       uuid NOT NULL REFERENCES "group"(id) ON DELETE CASCADE,
 				member_id      uuid REFERENCES member(id) ON DELETE CASCADE,
 				github_user_id bigint,
+				account_id     bigint,
 				github_login   text,
 				blocked_by     text NOT NULL,
 				blocked_at     timestamptz NOT NULL DEFAULT now(),

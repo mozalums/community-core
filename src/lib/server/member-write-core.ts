@@ -780,14 +780,15 @@ export type GithubLinkInput = {
 async function lockOwnedRow(
 	client: Client,
 	r: GithubLinkInput
-): Promise<{ github_login: string | null } | 'not-yours'> {
+): Promise<{ github_login: string | null; github_user_id: string | null } | 'not-yours'> {
 	await client.query(GROUP_LOCK_SQL, [r.group.id]);
 	const { rows } = await client.query<{
 		github_login: string | null;
+		github_user_id: string | null;
 		ident_subject: string | null;
 		email: string | null;
 	}>(
-		`SELECT github_login, ident_subject, email FROM member
+		`SELECT github_login, github_user_id::text AS github_user_id, ident_subject, email FROM member
 		  WHERE group_id = $1 AND id = $2 AND status = 'active' FOR UPDATE`,
 		[r.group.id, r.memberId]
 	);
@@ -817,11 +818,17 @@ export async function githubBlockedIn(
 // A repo access request is for one GitHub id. A link change drops it, so an
 // approval never applies to another account; a denial stays, so its cooldown
 // holds whichever account the member links next.
+//
+// `was` is the link the member held before this change. Its login names the
+// dropped request in the audit row only when the request was for that same
+// id: the row stores no login, and the account linked afterward is not the
+// one the request named.
 async function dropRequestIn(
 	client: Client,
 	r: Pick<GithubLinkInput, 'group' | 'memberId' | 'actor' | 'repo'>,
 	reason: 'github-disconnected' | 'github-reconnected' | 'blocked',
-	keep: { githubUserId: string } | null
+	keep: { githubUserId: string } | null,
+	was: { githubUserId: string | null; login: string | null }
 ): Promise<void> {
 	const { rows } = await client.query<{ github_user_id: string; state: string }>(
 		`DELETE FROM repo_access_request
@@ -842,6 +849,7 @@ async function dropRequestIn(
 				repo: r.repo ?? null,
 				memberId: r.memberId,
 				githubUserId: row.github_user_id,
+				login: row.github_user_id === was.githubUserId ? was.login : null,
 				state: row.state,
 				reason
 			}
@@ -879,7 +887,13 @@ export async function linkGithubIn(
 		before: before === null ? null : { githubLogin: before },
 		after: { githubLogin: r.account.login }
 	});
-	await dropRequestIn(client, r, 'github-reconnected', { githubUserId: r.account.id });
+	await dropRequestIn(
+		client,
+		r,
+		'github-reconnected',
+		{ githubUserId: r.account.id },
+		{ githubUserId: row.github_user_id, login: before }
+	);
 	return 'linked';
 }
 
@@ -904,7 +918,10 @@ export async function unlinkGithubIn(
 		before: { githubLogin: row.github_login },
 		after: null
 	});
-	await dropRequestIn(client, r, 'github-disconnected', null);
+	await dropRequestIn(client, r, 'github-disconnected', null, {
+		githubUserId: row.github_user_id,
+		login: row.github_login
+	});
 	return true;
 }
 
@@ -953,7 +970,8 @@ export async function unlinkBlockedIn(
 			client,
 			{ group: r.group, memberId: m.id, actor: r.actor, repo: r.repo },
 			'blocked',
-			null
+			null,
+			{ githubUserId: m.github_user_id, login: m.github_login }
 		);
 	}
 	return rows.map((m) => ({

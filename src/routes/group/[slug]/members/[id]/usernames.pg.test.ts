@@ -562,8 +562,16 @@ test(
 			await holder.query(GROUP_LOCK_SQL, [GROUP.id]);
 			posted = save('ada-first', ADA, 'ada-first');
 			for (let i = 0; ; i++) {
+				// This group's lock in this database only: other test files wait on
+				// advisory locks of their own on the same server.
 				const { rows } = await pool!.query(
-					`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`
+					`SELECT 1 FROM pg_locks l,
+					        (SELECT hashtextextended('member-write:' || $1::text, 0) AS k) h
+					  WHERE l.locktype = 'advisory' AND NOT l.granted AND l.objsubid = 1
+					    AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+					    AND l.classid::bigint = (h.k >> 32) & 4294967295
+					    AND l.objid::bigint = h.k & 4294967295`,
+					[GROUP.id]
 				);
 				if (rows.length) break;
 				assert.ok(i < 200, "Ada's save never queued on the group lock");

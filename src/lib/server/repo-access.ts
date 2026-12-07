@@ -1,6 +1,7 @@
-// Members of one group with a linked GitHub account become collaborators on
-// one repo, and stop being collaborators when they stop being members. Off
-// unless the skin carries `repo_access`.
+// Members of one group with a linked GitHub account and an approved access
+// request (repo-access-requests.ts) become collaborators on one repo, and stop
+// being collaborators when they stop being members, give up or lose the
+// approval, or are blocked. Off unless the skin carries `repo_access`.
 //
 // The one rule everything here serves: this never lowers or removes access it
 // did not grant. GitHub's add-collaborator call also sets the permission of
@@ -54,7 +55,13 @@ import { refreshGithubLoginsIn, type Client } from '$lib/server/member-write-cor
 const pg = () => import('$lib/server/postgres');
 
 export type RepoPermission = 'pull' | 'triage';
-export type RepoAccessConfig = { repo: string; group: string; permission: RepoPermission };
+export type RepoAccessMode = 'automatic' | 'confirmed';
+export type RepoAccessConfig = {
+	repo: string;
+	group: string;
+	permission: RepoPermission;
+	mode?: RepoAccessMode;
+};
 
 export function repoAccessConfig(
 	block: typeof repo_access = repo_access,
@@ -64,7 +71,9 @@ export function repoAccessConfig(
 	return {
 		repo: block.repo,
 		group: block.group ?? defaultGroup,
-		permission: block.permission ?? 'pull'
+		permission: block.permission ?? 'pull',
+		// Unset reads as confirmed (repo-access-requests.ts) until an admin picks one.
+		...(block.mode ? { mode: block.mode } : {})
 	};
 }
 
@@ -664,6 +673,18 @@ function describe(e: unknown): string {
 // never overlap, on one replica or many, and the one that loses answers 'busy'.
 const SYNC_LOCK_KEY = 4_607_003;
 
+// The member `m` has an approval for the GitHub id it links now, and neither
+// the member nor that id is blocked in its group. The approval names the id,
+// so relinking another account never carries it over.
+const WANTED_SQL = `EXISTS (
+	  SELECT 1 FROM repo_access_request r
+	   WHERE r.member_id = m.id AND r.github_user_id = m.github_user_id AND r.state = 'approved'
+	) AND NOT EXISTS (
+	  SELECT 1 FROM github_block b
+	   WHERE b.group_id = m.group_id
+	     AND (b.member_id = m.id OR b.github_user_id = m.github_user_id)
+	)`;
+
 // GitHub treats owner/name case-insensitively, and so does the grant check.
 const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
@@ -722,8 +743,9 @@ function pgTx(client: Client): RepoAccessTx {
 		},
 		async linked(groupId) {
 			const { rows } = await client.query<{ id: string; uid: string; login: string | null }>(
-				`SELECT id, github_user_id::text AS uid, github_login AS login FROM member
-				  WHERE group_id = $1 AND status = 'active' AND github_user_id IS NOT NULL`,
+				`SELECT m.id, m.github_user_id::text AS uid, m.github_login AS login FROM member m
+				  WHERE m.group_id = $1 AND m.status = 'active' AND m.github_user_id IS NOT NULL
+				    AND ${WANTED_SQL}`,
 				[groupId]
 			);
 			return rows.map((r) => ({ memberId: r.id, id: r.uid, login: r.login }));
@@ -842,6 +864,11 @@ function repoClient(cfg: RepoAccessConfig): RepoClient {
 	return (defaultClient ??= createRepoClient(githubAppConfig(appEnv), cfg.repo, {
 		userAgent: site.domain
 	}));
+}
+
+// The sync's own client, for the account reads a request and a block make.
+export function repoAccessClient(): RepoClient | null {
+	return REPO_ACCESS ? repoClient(REPO_ACCESS) : null;
 }
 
 const BUSY: SyncResult = { outcome: 'busy', invited: [], accepted: [], revoked: [], detail: null };
@@ -1020,13 +1047,15 @@ export async function grantStateFor(
 
 // `unmanaged`: no grant, and a run found the account holding access this
 // feature could not prove it granted (repo-access.grant-unconfirmed), so the
-// sync will neither invite nor remove them.
+// sync will neither invite nor remove them. `wanted`: the sync wants this
+// member; a row with a grant and without it is one the next run revokes.
 export type LinkedMemberRow = {
 	id: string;
 	name: string;
 	login: string | null;
 	state: GrantState | null;
 	unmanaged?: boolean;
+	wanted?: boolean;
 };
 
 export async function repoAccessOverview(
@@ -1039,6 +1068,7 @@ export async function repoAccessOverview(
 	const { query } = await pg();
 	const members = await query<LinkedMemberRow>(
 		`SELECT m.id, coalesce(m.name, '') AS name, m.github_login AS login, g.state,
+		        ${WANTED_SQL} AS wanted,
 		        g.state IS NULL AND EXISTS (
 		          SELECT 1 FROM audit_event a
 		           WHERE a.group_id = m.group_id AND a.action = 'repo-access.grant-unconfirmed'
@@ -1049,6 +1079,7 @@ export async function repoAccessOverview(
 		     ON g.github_user_id = m.github_user_id AND lower(g.repo) = lower($2)
 		    AND g.revoked_at IS NULL
 		  WHERE m.group_id = $1 AND m.status = 'active' AND m.github_user_id IS NOT NULL
+		    AND (g.state IS NOT NULL OR ${WANTED_SQL})
 		  ORDER BY lower(coalesce(m.name, '')), m.id`,
 		[groupId, repo]
 	);

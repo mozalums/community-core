@@ -10,7 +10,7 @@ import {
 	githubOAuthClient,
 	startFlow
 } from '$lib/server/github-link';
-import { readGithubLogin } from '$lib/server/github-link-store';
+import { memberGithubBlocked, readGithubLogin } from '$lib/server/github-link-store';
 import { connectRateLimited } from '$lib/server/github-oauth';
 import { log } from '$lib/server/log';
 import { groupBase, isUuid, memberRef } from '$lib/group-nav';
@@ -42,7 +42,15 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 
 export const actions: Actions = {
 	default: async ({ params, locals, url, cookies }) => {
-		const { member, user } = await ownRow(params, locals);
+		const { group, member, user } = await ownRow(params, locals);
+		if (await memberGithubBlocked(group.id, member.id)) {
+			log.warn('github.link.refused', {
+				groupId: group.id,
+				memberId: member.id,
+				reason: 'blocked'
+			});
+			return fail(403, { refusal: REFUSALS.blocked });
+		}
 		if (await connectRateLimited(member.id)) {
 			log.warn('github.link.rate-limited', { memberId: member.id });
 			return fail(429, { refusal: REFUSALS['rate-limited'] });

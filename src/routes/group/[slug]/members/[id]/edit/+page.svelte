@@ -97,6 +97,16 @@
 		const input = e.currentTarget as HTMLInputElement;
 		input.value = withScheme(input.value);
 	}
+	const repoNote = $derived((form as { repoError?: string; repoMessage?: string } | null) ?? null);
+	const repoRequest = $derived(data.github?.repo?.request ?? null);
+	// A denial past its cooldown reads as no request: the button comes back.
+	const coolingUntil = $derived(
+		repoRequest?.state === 'denied' &&
+			repoRequest.retryAt &&
+			new Date(repoRequest.retryAt) > new Date()
+			? repoRequest.retryAt
+			: null
+	);
 	const deleteError = $derived((form as { deleteError?: string } | null)?.deleteError ?? '');
 	const postedUsername = $derived((form as { username?: string } | null)?.username);
 	const released = $derived((form as { released?: string } | null)?.released ?? '');
@@ -751,31 +761,46 @@
 						login and nothing else.
 					{/if}
 				</p>
-				{#if data.github.repo?.state === 'invited'}
-					<p class="mt-2 text-sm" data-repo-access="invited">
-						<span class="font-medium">Invited</span> to
-						<span class="font-mono">{data.github.repo.name}</span>.
-						<a
-							class="font-medium text-blue-700 hover:underline dark:text-blue-400"
-							href={`https://github.com/${data.github.repo.name}/invitations`}
-							rel="noopener noreferrer">Accept the invitation on GitHub</a
-						>
-					</p>
-				{:else if data.github.repo?.state === 'granted'}
-					<p class="mt-2 text-sm" data-repo-access="granted">
-						<span class="font-medium">Collaborator</span> on
-						<span class="font-mono">{data.github.repo.name}</span>.
-					</p>
+				{#if data.github.repo}
+					{#if data.github.repo.state === 'invited'}
+						<p class="mt-2 text-sm" data-repo-access="invited">
+							<span class="font-medium">Invited</span> to
+							<span class="font-mono">{data.github.repo.name}</span>.
+							<a
+								class="font-medium text-blue-700 hover:underline dark:text-blue-400"
+								href={`https://github.com/${data.github.repo.name}/invitations`}
+								rel="noopener noreferrer"
+							>
+								Accept the invitation on GitHub
+							</a>
+						</p>
+					{:else if data.github.repo.state === 'granted'}
+						<p class="mt-2 text-sm" data-repo-access="granted">
+							<span class="font-medium">Collaborator</span> on
+							<span class="font-mono">{data.github.repo.name}</span>.
+						</p>
+					{:else if repoRequest?.state === 'approved'}
+						<p class="mt-2 text-sm" data-repo-access="approved">
+							<span class="font-medium">Approved, invitation on its way</span> for
+							<span class="font-mono">{data.github.repo.name}</span>.
+						</p>
+					{/if}
 				{/if}
 				<div class="mt-3 flex gap-3">
-					<form method="POST" action={`${profileHref}/github/connect`}>
-						<button
-							type="submit"
-							class="rounded-md border border-gray-300 px-3 py-1 text-sm font-medium text-gray-700 transition hover:bg-gray-50 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-white/5"
-						>
-							{data.github.login ? 'Reconnect' : 'Connect GitHub'}
-						</button>
-					</form>
+					{#if data.github.blocked}
+						<p class="text-sm text-gray-700 dark:text-neutral-300" data-github-blocked>
+							{data.github.blocked}
+						</p>
+					{:else}
+						<form method="POST" action={`${profileHref}/github/connect`}>
+							<button
+								type="submit"
+								class="rounded-md border border-gray-300 px-3 py-1 text-sm font-medium text-gray-700 transition hover:bg-gray-50 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-white/5"
+							>
+								{data.github.login ? 'Reconnect' : 'Connect GitHub'}
+							</button>
+						</form>
+					{/if}
 					{#if data.github.login}
 						<form method="POST" action="?/disconnectGithub" use:enhance>
 							<button
@@ -787,6 +812,60 @@
 						</form>
 					{/if}
 				</div>
+				{#if data.github.repo}
+					<div class="mt-3 flex flex-wrap items-center gap-3" data-repo-request>
+						{#if repoRequest?.state === 'requested'}
+							<span class="text-sm font-medium" data-repo-request-state="requested">Requested</span>
+							<form method="POST" action="?/cancelRepoAccess" use:enhance>
+								<button
+									type="submit"
+									class="rounded-md border border-gray-300 px-3 py-1 text-sm font-medium text-gray-700 transition hover:bg-gray-50 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-white/5"
+								>
+									Cancel request
+								</button>
+							</form>
+						{:else if repoRequest?.state === 'approved'}
+							<form method="POST" action="?/giveUpRepoAccess" use:enhance>
+								<button
+									type="submit"
+									class="rounded-md border border-gray-300 px-3 py-1 text-sm font-medium text-gray-700 transition hover:bg-gray-50 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-white/5"
+								>
+									Give up access
+								</button>
+							</form>
+						{:else if coolingUntil}
+							<p class="text-sm" data-repo-request-state="denied">
+								<span class="font-medium">Not approved.</span>
+								{#if repoRequest?.reason}{repoRequest.reason}{/if}
+								You can request again on
+								<time datetime={coolingUntil}>{coolingUntil.slice(0, 10)}</time>.
+							</p>
+						{:else}
+							<form method="POST" action="?/requestRepoAccess" use:enhance>
+								<button
+									type="submit"
+									class="rounded-md border border-gray-300 px-3 py-1 text-sm font-medium text-gray-700 transition hover:bg-gray-50 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-white/5"
+								>
+									Request access to {data.github.repo.name}
+								</button>
+							</form>
+							<p class="w-full text-sm text-gray-500 dark:text-neutral-400">
+								Access is read access to {data.github.repo.name}, enough to fork it and open pull
+								requests, and makes your GitHub account visible to the repository's other
+								collaborators.
+							</p>
+						{/if}
+					</div>
+				{/if}
+				{#if repoNote?.repoError}
+					<p class="mt-2 text-sm text-red-600 dark:text-red-400" role="alert">
+						{repoNote.repoError}
+					</p>
+				{:else if repoNote?.repoMessage}
+					<p class="mt-2 text-sm text-gray-700 dark:text-neutral-300" role="status">
+						{repoNote.repoMessage}
+					</p>
+				{/if}
 			</div>
 		{/if}
 

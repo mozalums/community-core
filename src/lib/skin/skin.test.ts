@@ -212,7 +212,7 @@ const everyKeyYaml = () =>
 	'\nanalytics:\n  provider: fathom\n  site: ABCDEFGH\n' +
 	'\nauth:\n  passkeys: true\n' +
 	'\ngithub_link: {}\n' +
-	'\nrepo_access:\n  repo: example/skin\n  group: example\n  permission: triage\n' +
+	'\nrepo_access:\n  repo: example/skin\n  group: example\n  permission: triage\n  mode: automatic\n' +
 	'\nusernames:\n  reserved: [crew]\n';
 
 test('R2: the Skin type and the validator come from the one definition in schema.ts', () => {
@@ -2141,6 +2141,22 @@ test('F2 R1 R8: permission push is refused; pull and triage are the only values'
 	assert.equal(ok.repo_access?.permission, 'triage');
 	assert.equal(
 		parseSkin(withRepoAccess('  repo: example/skin\n'), 'skin.yaml').repo_access?.permission,
+		undefined
+	);
+});
+
+test('F3 R2: repo_access.mode is automatic or confirmed, and unset until a skin sets it', () => {
+	const e = refusal(() =>
+		parseSkin(withRepoAccess('  repo: example/skin\n  mode: open\n'), 'skin.yaml')
+	);
+	assert.equal(e.issues[0].path, 'repo_access.mode');
+	assert.match(e.issues[0].expected, /one of automatic, confirmed/);
+	for (const mode of ['automatic', 'confirmed']) {
+		const ok = parseSkin(withRepoAccess(`  repo: example/skin\n  mode: ${mode}\n`), 'skin.yaml');
+		assert.equal(ok.repo_access?.mode, mode);
+	}
+	assert.equal(
+		parseSkin(withRepoAccess('  repo: example/skin\n'), 'skin.yaml').repo_access?.mode,
 		undefined
 	);
 });

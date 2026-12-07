@@ -70,7 +70,13 @@ const writes = {
 		accepted: [],
 		revoked: [],
 		detail: null
-	}))
+	})),
+	approveAccess: mock.fn(async () => 'done'),
+	denyAccess: mock.fn(async () => 'done'),
+	removeAccess: mock.fn(async () => 'done'),
+	setMode: mock.fn(async () => 'done'),
+	blockGithub: mock.fn(async () => 'done'),
+	unblockGithub: mock.fn(async () => 'done')
 };
 
 // Flipped per test: the only difference between the reject and the allow case.
@@ -113,6 +119,26 @@ mock.module('$lib/server/repo-access', {
 		grantStateFor: async () => null,
 		repoAccessOverview: async () => ({ members: [], lastRun: null }),
 		failureAction: () => ({ kind: 'wait', text: '' })
+	}
+});
+
+// The request decisions, mode and blocks: each changes who the sync wants.
+mock.module('$lib/server/repo-access-requests', {
+	namedExports: {
+		approveAccess: writes.approveAccess,
+		denyAccess: writes.denyAccess,
+		removeAccess: writes.removeAccess,
+		setMode: writes.setMode,
+		blockGithub: writes.blockGithub,
+		unblockGithub: writes.unblockGithub,
+		repoAccessAdminView: async () => ({
+			mode: 'confirmed',
+			modeSetBy: null,
+			requests: [],
+			denied: [],
+			blocks: [],
+			roster: []
+		})
 	}
 });
 
@@ -191,6 +217,9 @@ function post(user: typeof OUTSIDER | null) {
 	body.set('file', new File(['Email\r\noutsider@example.com\r\n'], 'roster.csv'));
 	body.set('plan', '00000000-0000-4000-8000-0000000000cc');
 	body.set('digest', 'a'.repeat(64));
+	body.set('memberId', '00000000-0000-4000-8000-0000000000dd');
+	body.set('blockId', '00000000-0000-4000-8000-0000000000ee');
+	body.set('mode', 'automatic');
 	const url = new URL(`http://localhost/group/${GROUP.slug}/admin`);
 	return {
 		params: { slug: GROUP.slug, id: MEMBER.id },

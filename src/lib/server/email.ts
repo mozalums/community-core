@@ -69,6 +69,42 @@ export async function sendMembershipRequestNotice(args: {
 }
 
 /**
+ * Tell the operators a member asked for repo access and is waiting for an
+ * admin. One per request. Best-effort. Returns false when
+ * NOTIFY_ADMIN_ADDRESS names nobody.
+ */
+export async function sendRepoAccessRequestNotice(args: {
+	repo: string;
+	groupSlug: string;
+	memberName: string;
+	login: string;
+	githubCreatedAt: string | null;
+}): Promise<boolean> {
+	const recipients = (env.NOTIFY_ADMIN_ADDRESS ?? '')
+		.split(',')
+		.map((s) => s.trim())
+		.filter(Boolean);
+	if (!recipients.length) return false;
+	const adminUrl = `${baseUrl()}/group/${encodeURIComponent(args.groupSlug)}/admin/repo-access`;
+	const created = args.githubCreatedAt ? args.githubCreatedAt.slice(0, 10) : 'unknown';
+	const who = `${args.memberName || 'A member'} (GitHub ${args.login}, created ${created})`;
+	const html = `<div style="font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;color:#111827;line-height:1.5">
+<p style="margin:0 0 12px">${esc(who)} asked for access to <strong>${esc(args.repo)}</strong>.</p>
+<a href="${esc(adminUrl)}" style="display:inline-block;background:${theme.light.accent};color:${theme.light.accentContrast};text-decoration:none;font-weight:600;padding:10px 18px;border-radius:9999px">Review request &rarr;</a>
+</div>`;
+	const text = `${who} asked for access to ${args.repo}.\n\nReview: ${adminUrl}\n`;
+	await sendMail({
+		fromName: COMPANY_NAME,
+		to: recipients,
+		subject: `Repo access request: ${args.repo}`,
+		html,
+		text,
+		tag: 'repo-access-request'
+	});
+	return true;
+}
+
+/**
  * Tell the operators a repo-access sync failed, once per failure streak, with
  * the one thing to do about it. Best-effort. Returns false when
  * NOTIFY_ADMIN_ADDRESS names nobody.

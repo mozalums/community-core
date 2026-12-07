@@ -132,7 +132,7 @@ export function stateMatches(flow: FlowState | null, state: string | null): bool
 }
 
 export type Refusal =
-	'state' | 'not-yours' | 'denied' | 'reused' | 'github' | 'taken' | 'rate-limited';
+	'state' | 'not-yours' | 'denied' | 'reused' | 'github' | 'taken' | 'rate-limited' | 'blocked';
 
 export const REFUSALS: Record<Refusal, string> = {
 	state:
@@ -145,7 +145,10 @@ export const REFUSALS: Record<Refusal, string> = {
 		'GitHub could not be reached or did not answer as expected. Nothing was changed; try again in a few minutes.',
 	taken:
 		'That GitHub account is already connected to another member of this community. Nothing was changed.',
-	'rate-limited': 'Too many GitHub connection attempts from this profile. Try again in an hour.'
+	'rate-limited': 'Too many GitHub connection attempts from this profile. Try again in an hour.',
+	// Never names the block or its reason: the member or account it stops
+	// learns only that a person can help.
+	blocked: "This GitHub account can't be linked here. Contact the site's admins."
 };
 
 // A `github` profile link whose handle is the linked login, compared without

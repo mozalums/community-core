@@ -18,7 +18,13 @@ import { log } from '$lib/server/log';
 import { addressHeader, buildMessage, sendSmtpMail, smtpConfig } from '$lib/server/smtp';
 
 export type MailTag =
-	'request-notice' | 'approved' | 'login' | 'email-change' | 'email-changed' | 'repo-sync-failure';
+	| 'request-notice'
+	| 'approved'
+	| 'login'
+	| 'email-change'
+	| 'email-changed'
+	| 'repo-sync-failure'
+	| 'repo-access-request';
 
 // Messages whose link carries a single-use token.
 const TOKEN_TAGS: ReadonlySet<MailTag> = new Set(['login', 'email-change', 'email-changed']);

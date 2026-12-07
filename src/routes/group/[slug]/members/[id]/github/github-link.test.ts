@@ -89,13 +89,14 @@ function run(text: string, values: unknown[] = []) {
 			? { rows: [{ github_login: r.github_login }], rowCount: 1 }
 			: { rows: [], rowCount: 0 };
 	}
-	if (/SELECT github_login, ident_subject, email FROM member[\s\S]*status = 'active' FOR UPDATE/.test(text)) {
+	if (/SELECT github_login, github_user_id::text AS github_user_id, ident_subject, email FROM member[\s\S]*status = 'active' FOR UPDATE/.test(text)) {
 		const m = MEMBERS[v[1]];
 		return m
 			? {
 					rows: [
 						{
 							github_login: rows[v[1]]?.github_login ?? null,
+							github_user_id: rows[v[1]]?.github_user_id ?? null,
 							ident_subject: m.identSubject,
 							email: m.email
 						}

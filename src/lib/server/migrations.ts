@@ -1166,6 +1166,77 @@ export const MIGRATIONS: Migration[] = [
 				detail  text
 			);
 		`
+	},
+	{
+		// Repo access as something a member requests (src/lib/server/repo-access-requests.ts):
+		// the sync wants only an approved request for the id the member still
+		// links, so an approval never follows a member to another account.
+		// github_block keeps a member, or a GitHub id, from being linked in the
+		// group at all. repo_access_mode is the mode a group admin set, which
+		// overrides the skin's. Every grant the sync already made becomes an
+		// approval, so deploying this revokes nobody.
+		//
+		// repo_access_request.id is new on every request, so an admin's decision
+		// names the request it was shown and cannot land on a replacement.
+		// repo_access_request.github_login is the login the request was made
+		// under, so an audit of its deletion names its own account even after
+		// the member has linked another (a denial outlives that).
+		// github_block.account_id is the GitHub id the block knew when it was
+		// made, kept apart from github_user_id, which is the block's target.
+		version: 26,
+		name: 'repo_access_requests',
+		sql: /* sql */ `
+			CREATE TABLE IF NOT EXISTS repo_access_request (
+				member_id         uuid PRIMARY KEY REFERENCES member(id) ON DELETE CASCADE,
+				id                uuid NOT NULL DEFAULT gen_random_uuid(),
+				github_user_id    bigint NOT NULL,
+				github_login      text,
+				state             text NOT NULL CHECK (state IN ('requested', 'approved', 'denied')),
+				requested_at      timestamptz NOT NULL DEFAULT now(),
+				decided_at        timestamptz,
+				decided_by        text,
+				reason            text,
+				github_created_at timestamptz
+			);
+			CREATE TABLE IF NOT EXISTS github_block (
+				id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+				group_id       uuid NOT NULL REFERENCES "group"(id) ON DELETE CASCADE,
+				member_id      uuid REFERENCES member(id) ON DELETE CASCADE,
+				github_user_id bigint,
+				account_id     bigint,
+				github_login   text,
+				blocked_by     text NOT NULL,
+				blocked_at     timestamptz NOT NULL DEFAULT now(),
+				reason         text,
+				CHECK ((member_id IS NULL) <> (github_user_id IS NULL))
+			);
+			CREATE UNIQUE INDEX IF NOT EXISTS github_block_member_idx
+				ON github_block (group_id, member_id) WHERE member_id IS NOT NULL;
+			CREATE UNIQUE INDEX IF NOT EXISTS github_block_github_user_idx
+				ON github_block (group_id, github_user_id) WHERE github_user_id IS NOT NULL;
+			CREATE TABLE IF NOT EXISTS repo_access_mode (
+				group_id   uuid PRIMARY KEY REFERENCES "group"(id) ON DELETE CASCADE,
+				mode       text NOT NULL CHECK (mode IN ('automatic', 'confirmed')),
+				changed_by text NOT NULL,
+				changed_at timestamptz NOT NULL DEFAULT now()
+			);
+			INSERT INTO repo_access_request
+				(member_id, github_user_id, github_login, state, requested_at, decided_at, decided_by)
+			SELECT m.id, m.github_user_id, m.github_login, 'approved', coalesce(g.invited_at, now()), now(),
+			       'system:migration'
+			  FROM member m JOIN repo_grant g ON g.github_user_id = m.github_user_id
+			 WHERE g.state IN ('invited', 'granted') AND g.revoked_at IS NULL
+			ON CONFLICT (member_id) DO NOTHING;
+		`
+	},
+	{
+		// 26 creates repo_access_request.github_login; a database that applied an
+		// earlier 26 without it gets it here.
+		version: 27,
+		name: 'repo_access_request_login',
+		sql: /* sql */ `
+			ALTER TABLE repo_access_request ADD COLUMN IF NOT EXISTS github_login text;
+		`
 	}
 ];
 

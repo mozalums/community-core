@@ -75,6 +75,12 @@ async function linked(
 		 VALUES ($1, $2, 'x', '{"name":"x"}', $3, $4, $5) RETURNING id`,
 		[groupId, email, status, id, login]
 	);
+	// An approved request: since F3 a link alone is no longer wanted.
+	await pool!.query(
+		`INSERT INTO repo_access_request (member_id, github_user_id, state, decided_at, decided_by)
+		 VALUES ($1, $2, 'approved', now(), 'system:repo-access')`,
+		[rows[0].id, id]
+	);
 	return rows[0].id;
 }
 

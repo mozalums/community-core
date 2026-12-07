@@ -58,9 +58,11 @@ export class FakeGithub {
 	invitations: FakeInvitation[] = [];
 	orgMembers = new Map<number, FakeUser>();
 	users = new Map<number, string>();
+	// Account creation times by id, as GET /user/{id} reports them.
+	created = new Map<number, string>();
 	organization = true;
 	calls: FakeCall[] = [];
-	// A read that answers 500, by name: installation, app, collaborators, invitations, org.
+	// A read that answers 500, by name: installation, app, collaborators, invitations, org, user.
 	failRead: string | null = null;
 	// Invites GitHub accepts before it answers the next with a limit.
 	invitesLeft = Infinity;
@@ -176,10 +178,20 @@ export class FakeGithub {
 		}
 		const userMatch = /^\/user\/(\d+)$/.exec(path);
 		if (userMatch && method === 'GET') {
-			const login = this.users.get(Number(userMatch[1]));
-			return login
-				? json(200, { id: Number(userMatch[1]), login })
-				: json(404, { message: 'Not Found' });
+			const id = Number(userMatch[1]);
+			const login = this.users.get(id);
+			return (
+				broken('user') ??
+				(login
+					? json(200, { id, login, created_at: this.created.get(id) ?? '2015-01-01T00:00:00Z' })
+					: json(404, { message: 'Not Found' }))
+			);
+		}
+		const byLogin = /^\/users\/([^/]+)$/.exec(path);
+		if (byLogin && method === 'GET') {
+			const login = decodeURIComponent(byLogin[1]);
+			const hit = [...this.users].find(([, l]) => l.toLowerCase() === login.toLowerCase());
+			return hit ? json(200, { id: hit[0], login: hit[1] }) : json(404, { message: 'Not Found' });
 		}
 		const perm = new RegExp(`^${repoPath}/collaborators/([^/]+)/permission$`).exec(path);
 		if (perm && method === 'GET') {

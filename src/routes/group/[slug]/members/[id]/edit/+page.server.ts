@@ -22,8 +22,15 @@ import { avatarIdFor } from '$lib/server/avatars';
 import { skinCopy } from '$lib/server/skin-copy';
 import { PASSKEYS_ENABLED, reauthState, sessionIsFresh } from '$lib/server/passkeys';
 import { GITHUB_LINK_ENABLED } from '$lib/server/github-link';
-import { unlinkGithub } from '$lib/server/github-link-store';
+import { memberGithubBlocked, unlinkGithub } from '$lib/server/github-link-store';
 import { REPO_ACCESS, grantStateFor } from '$lib/server/repo-access';
+import {
+	BLOCKED_SENTENCE,
+	accessRequestFor,
+	requestAccess,
+	requestRateLimited,
+	withdrawRequest
+} from '$lib/server/repo-access-requests';
 import { readIdentityIn, type Client } from '$lib/server/email-change-core';
 import { SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS } from '$lib/server/session-store';
 import { actorOf } from '$lib/server/audit-core';
@@ -104,8 +111,11 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 			GITHUB_LINK_ENABLED && canDelete
 				? {
 						login: member.githubLogin ?? null,
+						...((await memberGithubBlocked(group.id, member.id))
+							? { blocked: BLOCKED_SENTENCE }
+							: {}),
 						...(REPO_ACCESS && REPO_ACCESS.group === group.slug && member.githubLogin
-							? { repo: { name: REPO_ACCESS.repo, state: await grantStateFor(member.id) } }
+							? { repo: await repoCard(REPO_ACCESS.repo, member.id) }
 							: {})
 					}
 				: null,
@@ -136,6 +146,25 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 		}
 	};
 };
+
+// F2's grant state, which shows whenever a grant exists, and the member's own
+// request, when there is one.
+async function repoCard(name: string, memberId: string) {
+	const [state, request] = await Promise.all([grantStateFor(memberId), accessRequestFor(memberId)]);
+	return { name, state, ...(request ? { request } : {}) };
+}
+
+// The member's own profile only, as the GitHub connect route requires, and
+// only where repo access is configured for this group.
+async function ownRepoRequest(params: { slug: string; id: string }, locals: App.Locals, url: URL) {
+	if (!GITHUB_LINK_ENABLED) throw error(404, 'Not found');
+	const { group, member } = await resolveEditable(params, locals, url);
+	if (!REPO_ACCESS || REPO_ACCESS.group !== group.slug) throw error(404, 'Not found');
+	const user = locals.user;
+	if (!user || !canEditMember(member, user, false))
+		throw error(403, 'Only the member can change their repo access request');
+	return { group, member, user };
+}
 
 export const actions: Actions = {
 	save: async ({ request, params, locals, url }) => {
@@ -225,6 +254,67 @@ export const actions: Actions = {
 		if (unlinked === 'not-yours') throw denied();
 		log.info('github.link.disconnected', { groupId: group.id, memberId: member.id });
 		return { githubDisconnected: true };
+	},
+
+	requestRepoAccess: async ({ params, locals, url }) => {
+		const { group, member, user } = await ownRepoRequest(params, locals, url);
+		if (await requestRateLimited(member.id)) {
+			log.warn('repo-access.request-rate-limited', { groupId: group.id, memberId: member.id });
+			return fail(429, {
+				repoError: 'Too many repo access requests from this profile. Try again in an hour.'
+			});
+		}
+		const out = await requestAccess({
+			group,
+			memberId: member.id,
+			owner: user,
+			actor: actorOf(user)
+		});
+		switch (out.kind) {
+			case 'off':
+				throw error(404, 'Not found');
+			case 'not-yours':
+				throw error(403, 'Only the member can request repo access');
+			case 'not-linked':
+				return fail(409, { repoError: 'Connect a GitHub account first.' });
+			case 'blocked':
+				return fail(403, { repoError: BLOCKED_SENTENCE });
+			case 'cooldown':
+				return fail(409, {
+					repoError: `Your last request was not approved. You can request again on ${out.retryAt.slice(0, 10)}.`
+				});
+			default:
+				return {
+					repoMessage: out.kind === 'approved' ? 'Approved, invitation on its way.' : 'Requested.'
+				};
+		}
+	},
+
+	cancelRepoAccess: async ({ params, locals, url }) => {
+		const { group, member, user } = await ownRepoRequest(params, locals, url);
+		const out = await withdrawRequest(
+			{ group, memberId: member.id, owner: user, actor: actorOf(user) },
+			'cancel'
+		);
+		if (out === 'off') throw error(404, 'Not found');
+		if (out === 'not-yours') throw error(403, 'Only the member can cancel their request');
+		return { repoMessage: out === 'done' ? 'Request canceled.' : 'There was no waiting request.' };
+	},
+
+	giveUpRepoAccess: async ({ params, locals, url }) => {
+		const { group, member, user } = await ownRepoRequest(params, locals, url);
+		const out = await withdrawRequest(
+			{ group, memberId: member.id, owner: user, actor: actorOf(user) },
+			'give-up'
+		);
+		if (out === 'off') throw error(404, 'Not found');
+		if (out === 'not-yours') throw error(403, 'Only the member can give up their access');
+		return {
+			repoMessage:
+				out === 'done'
+					? 'Access given up. The next sync removes it on GitHub.'
+					: 'There was no access to give up.'
+		};
 	},
 
 	// Permanently delete this member, revoke their sessions, and — when it's the

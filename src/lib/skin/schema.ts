@@ -160,6 +160,7 @@ export const CAST_ROLES = [
 
 // The collaborator permissions repo_access may grant, lowest first.
 export const REPO_PERMISSIONS = ['pull', 'triage'] as const;
+export const REPO_ACCESS_MODES = ['automatic', 'confirmed'] as const;
 
 // The member row's typed columns, derived from the fields that name one.
 export const PROMOTED_COLUMNS = ['email', 'name', 'city'] as const;
@@ -220,9 +221,11 @@ export const SKIN_SCHEMA = object({
 	// account is theirs, which needs an OAuth client (src/lib/server/github-link.ts).
 	github_link: optional(object({})),
 	// Off when left out. Present, members of `group` with a linked GitHub
-	// account are invited to `repo` as collaborators (src/lib/server/repo-access.ts).
+	// account whose access request was approved are invited to `repo` as
+	// collaborators (src/lib/server/repo-access.ts).
 	// `permission` stops at triage: a sync that could grant write would let a
-	// membership approval push code.
+	// membership approval push code. `mode` decides whether a member's request
+	// is approved at once or waits for an admin, until an admin sets one.
 	repo_access: optional(
 		object({
 			repo: string({
@@ -232,7 +235,8 @@ export const SKIN_SCHEMA = object({
 			group: optional(
 				string({ pattern: /^[a-z0-9][a-z0-9-]*$/, expect: 'a group slug (a-z, 0-9, -)' })
 			),
-			permission: optional(oneOf(REPO_PERMISSIONS))
+			permission: optional(oneOf(REPO_PERMISSIONS)),
+			mode: optional(oneOf(REPO_ACCESS_MODES))
 		})
 	),
 	// Words this community keeps from members on top of core's reserved list.

@@ -95,6 +95,11 @@ export interface RepoClient {
 	orgMembers(org: string): Promise<RepoUser[]>;
 	// The account's current login, or null when the id no longer exists.
 	user(id: string): Promise<RepoUser | null>;
+	// The same read with the account's creation time, which an admin weighs
+	// when deciding a request: null when GitHub gave none.
+	profile(id: string): Promise<(RepoUser & { createdAt: string | null }) | null>;
+	// The account a login names now, or null when GitHub knows no such login.
+	byLogin(login: string): Promise<RepoUser | null>;
 	// What the account behind `login` holds on the repo right now, read just
 	// before an invite: null when GitHub reports no such collaborator.
 	access(login: string): Promise<{ id: string | null; permission: string } | null>;
@@ -268,6 +273,35 @@ export function createRepoClient(
 			try {
 				return await call('user', async (o) => {
 					const { data } = await o.request('GET /user/{account_id}', { account_id: Number(id) });
+					return asUser(data as { id: number; login: string });
+				});
+			} catch (e) {
+				if (e instanceof RepoCallError && e.status === 404) return null;
+				throw e;
+			}
+		},
+		async profile(id) {
+			try {
+				return await call('user', async (o) => {
+					const { data } = await o.request('GET /user/{account_id}', { account_id: Number(id) });
+					const u = asUser(data as { id: number; login: string });
+					if (!u) return null;
+					const created = (data as { created_at?: unknown }).created_at;
+					const at = typeof created === 'string' ? new Date(created) : null;
+					return {
+						...u,
+						createdAt: at && !Number.isNaN(at.getTime()) ? at.toISOString() : null
+					};
+				});
+			} catch (e) {
+				if (e instanceof RepoCallError && e.status === 404) return null;
+				throw e;
+			}
+		},
+		async byLogin(login) {
+			try {
+				return await call('user by login', async (o) => {
+					const { data } = await o.request('GET /users/{username}', { username: login });
 					return asUser(data as { id: number; login: string });
 				});
 			} catch (e) {

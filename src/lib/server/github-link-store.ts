@@ -3,9 +3,14 @@
 // every other member write; GitHub and Redis are in github-oauth.ts.
 
 import type { GithubAccount } from '$lib/server/github-oauth';
-import { linkGithubIn, unlinkGithubIn, type GithubLinkInput } from '$lib/server/member-write-core';
+import {
+	githubBlockedIn,
+	linkGithubIn,
+	unlinkGithubIn,
+	type GithubLinkInput
+} from '$lib/server/member-write-core';
 import { query, withTransaction } from '$lib/server/postgres';
-import { requestRepoSync } from '$lib/server/repo-access';
+import { REPO_ACCESS, requestRepoSync } from '$lib/server/repo-access';
 
 export async function readGithubLogin(memberId: string): Promise<string | null> {
 	const { rows } = await query<{ github_login: string }>(
@@ -15,13 +20,20 @@ export async function readGithubLogin(memberId: string): Promise<string | null> 
 	return rows[0]?.github_login ?? null;
 }
 
+// Whether a block keeps this member from linking any GitHub account here.
+export async function memberGithubBlocked(groupId: string, memberId: string): Promise<boolean> {
+	return githubBlockedIn({ query } as never, groupId, { memberId });
+}
+
 const UNIQUE_VIOLATION = '23505';
 
 export async function linkGithub(
 	input: GithubLinkInput & { account: GithubAccount }
-): Promise<'linked' | 'taken' | 'not-yours'> {
+): Promise<'linked' | 'taken' | 'not-yours' | 'blocked'> {
 	try {
-		const out = await withTransaction((client) => linkGithubIn(client, input));
+		const out = await withTransaction((client) =>
+			linkGithubIn(client, { repo: REPO_ACCESS?.repo ?? null, ...input })
+		);
 		if (out === 'linked') requestRepoSync('github-connected');
 		return out;
 	} catch (e) {
@@ -32,7 +44,9 @@ export async function linkGithub(
 }
 
 export async function unlinkGithub(input: GithubLinkInput): Promise<boolean | 'not-yours'> {
-	const out = await withTransaction((client) => unlinkGithubIn(client, input));
+	const out = await withTransaction((client) =>
+		unlinkGithubIn(client, { repo: REPO_ACCESS?.repo ?? null, ...input })
+	);
 	if (out === true) requestRepoSync('github-disconnected');
 	return out;
 }

@@ -70,7 +70,13 @@ const writes = {
 		accepted: [],
 		revoked: [],
 		detail: null
-	}))
+	})),
+	approveAccess: mock.fn(async () => 'done'),
+	denyAccess: mock.fn(async () => 'done'),
+	removeAccess: mock.fn(async () => 'done'),
+	setMode: mock.fn(async () => 'done'),
+	blockGithub: mock.fn(async () => 'done'),
+	unblockGithub: mock.fn(async () => 'done')
 };
 
 // Flipped per test: the only difference between the reject and the allow case.
@@ -113,6 +119,26 @@ mock.module('$lib/server/repo-access', {
 		grantStateFor: async () => null,
 		repoAccessOverview: async () => ({ members: [], lastRun: null }),
 		failureAction: () => ({ kind: 'wait', text: '' })
+	}
+});
+
+// The request decisions, mode and blocks: each changes who the sync wants.
+mock.module('$lib/server/repo-access-requests', {
+	namedExports: {
+		approveAccess: writes.approveAccess,
+		denyAccess: writes.denyAccess,
+		removeAccess: writes.removeAccess,
+		setMode: writes.setMode,
+		blockGithub: writes.blockGithub,
+		unblockGithub: writes.unblockGithub,
+		repoAccessAdminView: async () => ({
+			mode: 'confirmed',
+			modeSetBy: null,
+			requests: [],
+			denied: [],
+			blocks: [],
+			roster: []
+		})
 	}
 });
 
@@ -191,6 +217,11 @@ function post(user: typeof OUTSIDER | null) {
 	body.set('file', new File(['Email\r\noutsider@example.com\r\n'], 'roster.csv'));
 	body.set('plan', '00000000-0000-4000-8000-0000000000cc');
 	body.set('digest', 'a'.repeat(64));
+	body.set('memberId', '00000000-0000-4000-8000-0000000000dd');
+	body.set('blockId', '00000000-0000-4000-8000-0000000000ee');
+	body.set('mode', 'automatic');
+	body.set('requestId', '00000000-0000-4000-8000-0000000000ff');
+	body.set('githubUserId', '4242');
 	const url = new URL(`http://localhost/group/${GROUP.slug}/admin`);
 	return {
 		params: { slug: GROUP.slug, id: MEMBER.id },
@@ -203,6 +234,12 @@ function post(user: typeof OUTSIDER | null) {
 function is403(e: unknown): boolean {
 	return (e as { status?: number }).status === 403;
 }
+
+// The repo access decisions answer anyone but the configured group's admins
+// with the 404 an unconfigured group's page gives, so another group's admin
+// cannot tell the page is there.
+const HIDDEN = /^group\/\[slug\]\/admin\/repo-access \?\/(approve|deny|remove|mode|block|unblock)$/;
+const is404 = (e: unknown) => (e as { status?: number }).status === 404;
 
 type Handler = (event: ReturnType<typeof post>) => Promise<unknown>;
 
@@ -263,7 +300,7 @@ for (const { name, run } of handlers) {
 	test(`${name} refuses a signed-in outsider and writes nothing`, async () => {
 		admin = false;
 		resetWrites();
-		await assert.rejects(() => run(post(OUTSIDER)), is403);
+		await assert.rejects(() => run(post(OUTSIDER)), HIDDEN.test(name) ? is404 : is403);
 		assert.equal(writeCount(), 0, 'a side effect landed for a caller that was refused');
 	});
 

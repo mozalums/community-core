@@ -767,24 +767,28 @@ export function ownsMemberRow(
 // check ran before the GitHub round trip: an email change or revert can move
 // the row to another identity in between, and a check taken before the lock
 // has the same gap.
+// `repo` names the repository in the audit row of a repo access request the
+// link change drops (repo-access-requests.ts).
 export type GithubLinkInput = {
 	group: GroupRef;
 	memberId: string;
 	owner: { subject: string; email: string };
 	actor: Actor;
+	repo?: string | null;
 };
 
 async function lockOwnedRow(
 	client: Client,
 	r: GithubLinkInput
-): Promise<{ github_login: string | null } | 'not-yours'> {
+): Promise<{ github_login: string | null; github_user_id: string | null } | 'not-yours'> {
 	await client.query(GROUP_LOCK_SQL, [r.group.id]);
 	const { rows } = await client.query<{
 		github_login: string | null;
+		github_user_id: string | null;
 		ident_subject: string | null;
 		email: string | null;
 	}>(
-		`SELECT github_login, ident_subject, email FROM member
+		`SELECT github_login, github_user_id::text AS github_user_id, ident_subject, email FROM member
 		  WHERE group_id = $1 AND id = $2 AND status = 'active' FOR UPDATE`,
 		[r.group.id, r.memberId]
 	);
@@ -795,12 +799,100 @@ async function lockOwnedRow(
 	return row;
 }
 
+// A block on the member or on the account refuses the link. Checked here,
+// under the group lock a block also takes, because the route's own check ran
+// before the GitHub round trip and a block can land during it.
+export async function githubBlockedIn(
+	client: Client,
+	groupId: string,
+	target: { memberId?: string | null; githubUserId?: string | null }
+): Promise<boolean> {
+	const { rows } = await client.query(
+		`SELECT 1 FROM github_block
+		  WHERE group_id = $1 AND (member_id = $2::uuid OR github_user_id = $3::bigint) LIMIT 1`,
+		[groupId, target.memberId ?? null, target.githubUserId ?? null]
+	);
+	return rows.length > 0;
+}
+
+// Access GitHub still shows for an account the sync no longer owns. Each of
+// these audits records the sync dropping its grant while leaving the access in
+// place: it never proved the invite was its own (grant-unconfirmed), GitHub
+// answered an invite with an existing collaborator (invite-hit-collaborator),
+// or the collaborator became an org member or gained a role above triage
+// (revoke-skipped). A later invite or revoke for the same id ends that state,
+// so the latest of these events decides. Used with no live grant for the id.
+const OWNERSHIP_EXITS = [
+	'repo-access.grant-unconfirmed',
+	'repo-access.invite-hit-collaborator',
+	'repo-access.revoke-skipped'
+];
+export const unmanagedSql = (groupId: string, githubUserId: string, repo: string) => `coalesce((
+	  SELECT a.action IN (${OWNERSHIP_EXITS.map((x) => `'${x}'`).join(', ')}) FROM audit_event a
+	   WHERE a.group_id = ${groupId} AND a.meta->>'githubUserId' = ${githubUserId}
+	     AND lower(a.meta->>'repo') = lower(${repo})
+	     AND a.action IN (${[...OWNERSHIP_EXITS, 'repo-access.invited', 'repo-access.revoked']
+				.map((x) => `'${x}'`)
+				.join(', ')})
+	   ORDER BY a.id DESC LIMIT 1
+	), false)`;
+
+// A repo access request is for one GitHub id. A link change drops it, so an
+// approval never applies to another account; a denial stays, so its cooldown
+// holds whichever account the member links next.
+//
+// The audit row names the request's own account: the login it was made under,
+// or, for a request stored without one, `was` (the link the member held before
+// this change) when that link is the request's id. Never the account linked
+// afterward, which is not the one the request named.
+async function dropRequestIn(
+	client: Client,
+	r: Pick<GithubLinkInput, 'group' | 'memberId' | 'actor' | 'repo'>,
+	reason: 'github-disconnected' | 'github-reconnected' | 'blocked',
+	keep: { githubUserId: string } | null,
+	was: { githubUserId: string | null; login: string | null }
+): Promise<void> {
+	const { rows } = await client.query<{
+		github_user_id: string;
+		github_login: string | null;
+		state: string;
+	}>(
+		`DELETE FROM repo_access_request
+		  WHERE member_id = $1 AND (state <> 'denied' OR $3::boolean)
+		    AND ($2::bigint IS NULL OR github_user_id <> $2::bigint)
+		  RETURNING github_user_id::text AS github_user_id, github_login, state`,
+		[r.memberId, keep?.githubUserId ?? null, reason === 'blocked']
+	);
+	for (const row of rows) {
+		await auditIn(client, {
+			...r.actor,
+			category: 'authz',
+			action: 'repo-access.request-dropped',
+			groupId: r.group.id,
+			groupSlug: r.group.slug,
+			targetId: r.memberId,
+			meta: {
+				repo: r.repo ?? null,
+				memberId: r.memberId,
+				githubUserId: row.github_user_id,
+				login: row.github_login ?? (row.github_user_id === was.githubUserId ? was.login : null),
+				state: row.state,
+				reason
+			}
+		});
+	}
+}
+
 export async function linkGithubIn(
 	client: Client,
 	r: GithubLinkInput & { account: { id: string; login: string } }
-): Promise<'linked' | 'taken' | 'not-yours'> {
+): Promise<'linked' | 'taken' | 'not-yours' | 'blocked'> {
 	const row = await lockOwnedRow(client, r);
 	if (row === 'not-yours') return row;
+	if (
+		await githubBlockedIn(client, r.group.id, { memberId: r.memberId, githubUserId: r.account.id })
+	)
+		return 'blocked';
 	const taken = await client.query(
 		`SELECT 1 FROM member WHERE group_id = $1 AND github_user_id = $2 AND id <> $3`,
 		[r.group.id, r.account.id, r.memberId]
@@ -821,6 +913,13 @@ export async function linkGithubIn(
 		before: before === null ? null : { githubLogin: before },
 		after: { githubLogin: r.account.login }
 	});
+	await dropRequestIn(
+		client,
+		r,
+		'github-reconnected',
+		{ githubUserId: r.account.id },
+		{ githubUserId: row.github_user_id, login: before }
+	);
 	return 'linked';
 }
 
@@ -845,7 +944,67 @@ export async function unlinkGithubIn(
 		before: { githubLogin: row.github_login },
 		after: null
 	});
+	await dropRequestIn(client, r, 'github-disconnected', null, {
+		githubUserId: row.github_user_id,
+		login: row.github_login
+	});
 	return true;
+}
+
+// A block's unlink: every member of the group the block matches loses its
+// link and its repo access request, denial included, as a disconnect would
+// leave them. Runs inside the block's transaction, which holds the group lock.
+export async function unlinkBlockedIn(
+	client: Client,
+	r: {
+		group: GroupRef;
+		target: { memberId: string } | { githubUserId: string };
+		actor: Actor;
+		repo: string | null;
+	}
+): Promise<{ memberId: string; githubUserId: string | null; login: string | null }[]> {
+	const byMember = 'memberId' in r.target;
+	const { rows } = await client.query<{
+		id: string;
+		github_user_id: string | null;
+		github_login: string | null;
+	}>(
+		`SELECT id, github_user_id::text AS github_user_id, github_login FROM member
+		  WHERE group_id = $1 AND ${byMember ? 'id = $2::uuid' : 'github_user_id = $2::bigint'}
+		  FOR UPDATE`,
+		[r.group.id, 'memberId' in r.target ? r.target.memberId : r.target.githubUserId]
+	);
+	for (const m of rows) {
+		if (m.github_user_id !== null) {
+			await client.query(
+				`UPDATE member SET github_user_id = NULL, github_login = NULL WHERE group_id = $1 AND id = $2`,
+				[r.group.id, m.id]
+			);
+			await auditIn(client, {
+				...r.actor,
+				category: 'authz',
+				action: 'member.github-disconnected',
+				groupId: r.group.id,
+				groupSlug: r.group.slug,
+				targetId: m.id,
+				before: { githubLogin: m.github_login },
+				after: null,
+				meta: { reason: 'blocked' }
+			});
+		}
+		await dropRequestIn(
+			client,
+			{ group: r.group, memberId: m.id, actor: r.actor, repo: r.repo },
+			'blocked',
+			null,
+			{ githubUserId: m.github_user_id, login: m.github_login }
+		);
+	}
+	return rows.map((m) => ({
+		memberId: m.id,
+		githubUserId: m.github_user_id,
+		login: m.github_login
+	}));
 }
 
 // The logins GitHub currently reports for linked ids, as the repo-access sync

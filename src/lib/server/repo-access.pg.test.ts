@@ -308,3 +308,102 @@ test('pg R5 R8: two concurrent syncs do not overlap; the second answers busy', o
 	const third = await sync();
 	assert.equal(third?.outcome, 'ok', 'the lock was not released');
 });
+
+// A reservation (a row whose invite's answer never arrived) becomes a grant
+// only on an invitation this app's bot sent; anything else is someone else's.
+// The invite lands, its answer is lost, and the read that would find it fails,
+// so the run ends with the reservation and nothing recorded.
+async function reserveWithLostAnswer() {
+	const fetch = gh.fetch;
+	let afterPut = false;
+	gh.loseNextPutAnswer = true;
+	gh.fetch = async (input, init) => {
+		const url = new URL(typeof input === 'string' ? input : (input as Request).url);
+		if (afterPut && url.pathname.endsWith('/invitations')) {
+			return new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } });
+		}
+		try {
+			return await fetch(input, init);
+		} finally {
+			if (init?.method === 'PUT') afterPut = true;
+		}
+	};
+	assert.equal((await sync())?.outcome, 'failed');
+	gh.fetch = fetch;
+	const { rows } = await pool!.query(`SELECT invited_at FROM repo_grant`);
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0].invited_at, null);
+}
+test(
+	'pg R2 R3: a lost invite accepted before the next run is disowned, shown unmanaged and never removed',
+	opts,
+	async () => {
+		const ada = await linked(group, 'ada@example.org', 9001, 'ada');
+		await reserveWithLostAnswer();
+		gh.accept(9001);
+		assert.equal((await sync())?.outcome, 'ok');
+		assert.deepEqual(await grants(), [], 'a collaborator alone made the reservation a grant');
+		const seen = (await audits()).filter((a) => a.action === 'repo-access.grant-unconfirmed');
+		assert.equal(seen.length, 1);
+		assert.equal(seen[0].meta.seenAs, 'collaborator');
+		assert.equal((await audits()).filter((a) => a.action === 'repo-access.invited').length, 0);
+		const overview = await repoAccessOverview(group, CFG.repo);
+		assert.equal(overview.members.find((m) => m.id === ada)?.unmanaged, true);
+
+		await pool!.query(`UPDATE member SET status = 'removed' WHERE id = $1`, [ada]);
+		gh.calls.length = 0;
+		assert.equal((await sync())?.outcome, 'ok');
+		assert.deepEqual(gh.writes(), []);
+		assert.ok(gh.collaborators.has(9001));
+	}
+);
+
+test(
+	'pg R2 R3: a reservation meeting an invitation an admin sent is dropped, not adopted',
+	opts,
+	async () => {
+		await linked(group, 'ada@example.org', 9001, 'ada');
+		await reserveWithLostAnswer();
+		gh.invitations = [
+			{ id: 5, invitee: { id: 9001, login: 'ada' }, expired: false, permission: 'pull' }
+		];
+		gh.calls.length = 0;
+		assert.equal((await sync())?.outcome, 'ok');
+		assert.deepEqual(await grants(), []);
+		const seen = (await audits()).filter((a) => a.action === 'repo-access.grant-unconfirmed');
+		assert.equal(seen[0]?.meta.seenAs, 'invitation');
+		assert.deepEqual(gh.writes(), [], "the admin's invitation was touched");
+	}
+);
+
+test(
+	'pg R2 R4: an unreadable app identity keeps the reservation and holds every revoke',
+	opts,
+	async () => {
+		await linked(group, 'ada@example.org', 9001, 'ada');
+		const bob = await linked(group, 'bob@example.org', 9002, 'bob');
+		await sync();
+		gh.accept(9002);
+		await sync();
+		await pool!.query(`UPDATE member SET status = 'removed' WHERE id = $1`, [bob]);
+		await pool!.query(`UPDATE repo_grant SET invited_at = NULL WHERE github_user_id = 9001`);
+		gh.failRead = 'app';
+		gh.calls.length = 0;
+		assert.equal((await sync())?.outcome, 'failed');
+		assert.deepEqual(gh.writes(), [], 'a revoke ran after a failed read');
+		assert.deepEqual(
+			(await grants()).map((g) => g.id),
+			['9001', '9002']
+		);
+		gh.failRead = null;
+		assert.equal((await sync())?.outcome, 'ok');
+		assert.equal((await grants()).find((g) => g.id === '9001')?.state, 'invited');
+		assert.ok(!gh.collaborators.has(9002));
+		const invited = (await audits()).filter((a) => a.action === 'repo-access.invited');
+		assert.equal(
+			invited.filter((a) => a.meta.githubUserId === '9001').length,
+			1,
+			'the adoption wrote a second audit for the same invitation'
+		);
+	}
+);

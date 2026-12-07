@@ -3,6 +3,9 @@ import { register } from 'node:module';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import pg from 'pg';
 import { loadSkinDir, skinDir, skinModuleSource } from '../skin/load';
+// For its shared-fixture lock only: the syncs these triggers start take the
+// sync lock, and a probe that runs one sync without retrying would read busy.
+import './github-fake';
 
 // The writes that change who should have repo access start a sync once they
 // commit: an approval, a removal, a GitHub connect and a disconnect. The skin

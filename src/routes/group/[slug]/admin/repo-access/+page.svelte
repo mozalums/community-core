@@ -58,7 +58,13 @@
 				<tr class="border-t border-gray-100 dark:border-white/10">
 					<td class="py-2">{m.name}</td>
 					<td class="font-mono">{m.login ?? ''}</td>
-					<td>{m.state ? STATE[m.state] : 'Not invited yet'}</td>
+					<td>
+						{m.state
+							? STATE[m.state]
+							: m.unmanaged
+								? 'Not managed here: had access this sync did not grant'
+								: 'Not invited yet'}
+					</td>
 				</tr>
 			{:else}
 				<tr>

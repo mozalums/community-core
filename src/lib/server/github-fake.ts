@@ -27,10 +27,15 @@ export type FakeInvitation = {
 	invitee: FakeUser;
 	expired: boolean;
 	permission: string;
+	// Who sent it. Invitations the PUT creates name the app's bot; one a test
+	// pushes by hand with none stands for an invitation an admin sent.
+	inviter?: FakeUser;
 };
 export type FakeCall = { method: string; path: string; body: unknown };
 
 export const FAKE_INSTALLATION = 77;
+export const FAKE_APP_SLUG = 'skin-access';
+export const FAKE_APP_BOT: FakeUser = { id: 4_242_000, login: `${FAKE_APP_SLUG}[bot]` };
 const TOKEN = 'ghs_fake_installation_token';
 
 export function testAppKey(): { privateKey: string; publicKey: crypto.KeyObject; b64: string } {
@@ -55,7 +60,7 @@ export class FakeGithub {
 	users = new Map<number, string>();
 	organization = true;
 	calls: FakeCall[] = [];
-	// A read that answers 500, by name: installation, collaborators, invitations, org.
+	// A read that answers 500, by name: installation, app, collaborators, invitations, org.
 	failRead: string | null = null;
 	// Invites GitHub accepts before it answers the next with a limit.
 	invitesLeft = Infinity;
@@ -136,6 +141,12 @@ export class FakeGithub {
 				})
 			);
 		}
+		if (path === '/app' && method === 'GET') {
+			if (!auth.startsWith('bearer ') || !verifyJwt(auth.slice(7), this.key, this.appId)) {
+				return json(401, { message: 'A JSON web token could not be decoded' });
+			}
+			return broken('app') ?? json(200, { id: Number(this.appId), slug: FAKE_APP_SLUG });
+		}
 		if (path === `/app/installations/${FAKE_INSTALLATION}/access_tokens` && method === 'POST') {
 			if (!auth.startsWith('bearer ') || !verifyJwt(auth.slice(7), this.key, this.appId)) {
 				return json(401, { message: 'A JSON web token could not be decoded' });
@@ -202,7 +213,13 @@ export class FakeGithub {
 					: json(422, { message: 'Invitation limit reached for this repository' });
 			}
 			this.invitesLeft -= 1;
-			const inv = { id: this.nextInvitation++, invitee: { id, login }, expired: false, permission };
+			const inv = {
+				id: this.nextInvitation++,
+				invitee: { id, login },
+				inviter: FAKE_APP_BOT,
+				expired: false,
+				permission
+			};
 			this.invitations.push(inv);
 			return json(201, inv);
 		}

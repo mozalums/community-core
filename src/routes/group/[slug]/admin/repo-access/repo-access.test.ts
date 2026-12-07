@@ -102,7 +102,8 @@ mock.module('$lib/server/repo-access', {
 		repoAccessOverview: async () => ({
 			members: [
 				{ id: ID, name: 'Ada', login: 'octocat', state: 'granted' },
-				{ id: 'b', name: 'Bob', login: 'bob', state: null }
+				{ id: 'b', name: 'Bob', login: 'bob', state: null },
+				{ id: 'c', name: 'Cy', login: 'cy', state: null, unmanaged: true }
 			],
 			lastRun: {
 				at: '2026-12-06T10:00:00.000Z',
@@ -195,6 +196,7 @@ test('R6: the admin page lists linked members with their state and the last run,
 	const html = render(AdminPage, { props: { data, form: null } as never }).body;
 	assert.match(html, /Ada[\s\S]*octocat[\s\S]*Collaborator/);
 	assert.match(html, /Bob[\s\S]*bob[\s\S]*Not invited yet/);
+	assert.match(html, /Cy[\s\S]*cy[\s\S]*Not managed here/);
 	assert.match(html, /datetime="2026-12-06T10:00:00.000Z"/);
 	assert.match(html, /limited/);
 	assert.match(html, /action="\?\/sync"[\s\S]*Sync now/);

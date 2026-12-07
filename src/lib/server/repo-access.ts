@@ -16,6 +16,16 @@
 // permission on a personal repository and gives every collaborator write, so
 // a run against one stops before it invites or revokes anyone.
 //
+// A row is written before each invite, and until GitHub's answer is recorded
+// it is only a reservation. It becomes a grant on one piece of evidence: an
+// invitation GitHub shows this app's bot sent. Someone holding access with no
+// such invitation may have been added by anyone, so the reservation is dropped
+// and audited as unconfirmed rather than adopted: that person's access may
+// outlive their membership, which is the cost of never removing access this
+// feature cannot prove it granted. A refused invite leaves the same
+// reservation, so however many of its cleanup writes fail, it can never claim
+// someone an admin adds later.
+//
 // GitHub has no create-only add and no conditional write, so that rule holds
 // against the state a run read. Runs here are serialized; a GitHub admin or
 // another integration writing between the read and the PUT is outside it. The
@@ -32,6 +42,7 @@ import {
 	RepoCallError,
 	createRepoClient,
 	githubAppConfig,
+	type Invitation,
 	type RepoClient,
 	type RepoUser
 } from '$lib/server/github-app';
@@ -68,12 +79,15 @@ export type GrantState = 'invited' | 'granted';
 // proved whether it landed: the invite audit is still owed. `revoked` marks a
 // row whose revoke GitHub completed and whose audit is written, but whose
 // deletion has not committed: only the ledger cleanup is left.
+// `invitedAt` keys the acceptance audit, so recording one acceptance twice
+// writes one row.
 export type Grant = {
 	id: string;
 	login: string;
 	state: GrantState;
 	unconfirmed?: boolean;
 	revoked?: boolean;
+	invitedAt?: string;
 };
 export type Linked = { memberId: string; id: string; login: string | null };
 
@@ -94,6 +108,10 @@ export interface RepoAccessTx {
 	grants(repo: string): Promise<Grant[]>;
 	refreshLogins(users: readonly RepoUser[]): Promise<void>;
 	reserve(id: string, login: string, repo: string): Promise<void>;
+	// Both commit their audit row before they change the grant row, and write
+	// that audit at most once per invitation (meta.invitationId) or per
+	// acceptance (meta.invitedAt): a grant row that fails to change keeps an
+	// audit row that a retry or a later run will not duplicate.
 	confirmInvite(id: string, login: string, audit: AuditEntry): Promise<void>;
 	markGranted(id: string, login: string, audit: AuditEntry): Promise<void>;
 	drop(id: string, audit: AuditEntry | null): Promise<void>;
@@ -303,6 +321,27 @@ async function reconcile(
 
 	const failures: string[] = [];
 
+	// Read once, and only when a reservation meets an invitation. Null when the
+	// read failed, which counts against this run's revokes like any other read.
+	let bot: Promise<string | null> | null = null;
+	const sentByApp = async (inv: Invitation): Promise<boolean | null> => {
+		bot ??= read('app', () => gh.appBot()).catch((e) => {
+			stopped(e);
+			return null;
+		});
+		const login = await bot;
+		if (login === null) return null;
+		return inv.inviter !== null && inv.inviter.toLowerCase() === login.toLowerCase();
+	};
+
+	// A reservation GitHub shows access for, with no invitation from this app
+	// behind it: no grant is kept, and the admin page lists the account as not
+	// managed here.
+	const disown = async (id: string, login: string, seenAs: 'collaborator' | 'invitation') => {
+		log.warn('repo-access.grant-unconfirmed', { repo: cfg.repo, githubUserId: id, login, seenAs });
+		await tx.drop(id, entry('repo-access.grant-unconfirmed', { githubUserId: id, login, seenAs }));
+	};
+
 	// GitHub has settled something: it made a change, refused an invite, or
 	// shows an acceptance. That fact must outlive the transaction meant to
 	// record it, or a later snapshot decides it instead: a refused invite's
@@ -337,7 +376,7 @@ async function reconcile(
 	// record it and its audit now. A failed read leaves the row unconfirmed for
 	// the next run, which checks again, and counts against this run's revokes.
 	const recoverInvite = async (id: string, resent: boolean) => {
-		let found: RepoUser | undefined;
+		let found: Invitation | undefined;
 		try {
 			found = (await read('invitations', () => gh.invitations())).find(
 				(i) => i.id === id && !i.expired
@@ -347,8 +386,12 @@ async function reconcile(
 			return;
 		}
 		if (!found) return;
+		const ours = await sentByApp(found);
+		if (ours === null) return;
+		if (!ours) return disown(id, found.login, 'invitation');
 		const audit = invitedEntry(id, found.login, {
 			recovered: true,
+			invitationId: found.invitationId,
 			...(resent ? { resent: true } : {})
 		});
 		await completed({ action: 'invited', githubUserId: id }, () =>
@@ -392,31 +435,69 @@ async function reconcile(
 	for (const g of grants) if (g.revoked) await tx.drop(g.id, null);
 	grants = grants.filter((g) => !g.revoked);
 
-	// An invite whose answer was lost: GitHub now shows it landed, so the audit
-	// it never got is written once, here.
+	// Reservations GitHub shows something for. Only an invitation from this app
+	// makes one a grant, and its audit, never written, is written once here. A
+	// reservation GitHub shows nothing for is left: re-sent while wanted,
+	// dropped at the revokes once not.
+	const disowned = new Set<string>();
 	for (const g of grants) {
 		if (!g.unconfirmed) continue;
-		const seen = collab.get(g.id) ?? pending.get(g.id) ?? expired.get(g.id);
-		if (!seen) continue;
-		const audit = invitedEntry(g.id, seen.login, { recovered: true });
-		await completed({ action: 'invited', githubUserId: g.id }, () =>
-			tx.confirmInvite(g.id, seen.login, audit)
-		);
-		g.unconfirmed = false;
-		result.invited.push(seen.login);
-	}
-
-	// Before any revoke, so an acceptance by someone who has since left is
-	// recorded ahead of the removal it precedes.
-	for (const g of grants) {
+		const inv = pending.get(g.id) ?? expired.get(g.id);
 		const c = collab.get(g.id);
-		if (g.state === 'invited' && c) {
-			const audit = entry('repo-access.accepted', { githubUserId: g.id, login: c.login });
-			await completed({ action: 'accepted', githubUserId: g.id }, () =>
-				tx.markGranted(g.id, c.login, audit)
-			);
-			result.accepted.push(c.login);
+		if (inv) {
+			const ours = await sentByApp(inv);
+			if (ours === null) continue;
+			if (ours) {
+				const audit = invitedEntry(g.id, inv.login, {
+					recovered: true,
+					invitationId: inv.invitationId
+				});
+				await completed({ action: 'invited', githubUserId: g.id }, () =>
+					tx.confirmInvite(g.id, inv.login, audit)
+				);
+				g.unconfirmed = false;
+				result.invited.push(inv.login);
+				continue;
+			}
+		} else if (!c) continue;
+		await disown(g.id, (c ?? inv)!.login, c ? 'collaborator' : 'invitation');
+		disowned.add(g.id);
+	}
+	grants = grants.filter((g) => !disowned.has(g.id));
+
+	// Every acceptance this snapshot shows is taken before any is recorded, and
+	// each is recorded on its own: a failure for one account fails the run but
+	// leaves the others' audits written. Before any revoke, so an acceptance by
+	// someone who has since left is recorded ahead of the removal it precedes.
+	const acceptances = grants.flatMap((g) => {
+		const c = collab.get(g.id);
+		return g.state === 'invited' && !g.unconfirmed && c ? [{ g, login: c.login }] : [];
+	});
+	for (const { g, login } of acceptances) {
+		const audit = entry('repo-access.accepted', {
+			githubUserId: g.id,
+			login,
+			...(g.invitedAt ? { invitedAt: g.invitedAt } : {})
+		});
+		try {
+			await tx.markGranted(g.id, login, audit);
+		} catch (e) {
+			failures.push(`record acceptance ${login}: ${describe(e)}`);
+			try {
+				await tx.markGranted(g.id, login, audit);
+			} catch (again) {
+				log.error('repo-access.completion-unrecorded', {
+					repo: cfg.repo,
+					action: 'accepted',
+					githubUserId: g.id,
+					login,
+					error: again as Error
+				});
+				continue;
+			}
 		}
+		g.state = 'granted';
+		result.accepted.push(login);
 	}
 
 	const toInvite = linked
@@ -492,7 +573,10 @@ async function reconcile(
 				await misdirected(l.id, answer.invitee, answer.invitationId);
 				continue;
 			}
-			const audit = invitedEntry(l.id, user.login, stale ? { resent: true } : {});
+			const audit = invitedEntry(l.id, user.login, {
+				invitationId: answer.invitationId,
+				...(stale ? { resent: true } : {})
+			});
 			await completed({ action: 'invited', githubUserId: l.id }, () =>
 				tx.confirmInvite(l.id, user.login, audit)
 			);
@@ -600,6 +684,32 @@ function pgTx(client: Client): RepoAccessTx {
 			await client.query(sql, values);
 			if (audit) await auditIn(client, audit);
 		});
+	// The audit commits on its own, ahead of the row change it describes, and
+	// is skipped when a row for the same event (action, account, repository and
+	// `key`) is already there. Runs hold the sync lock, so no two check at once.
+	const auditFirst = async (
+		key: 'invitationId' | 'invitedAt',
+		audit: AuditEntry,
+		sql: string,
+		values: unknown[]
+	) => {
+		const meta = audit.meta ?? {};
+		await inTx(client, async () => {
+			if (meta[key] !== undefined) {
+				const { rows } = await client.query(
+					`SELECT 1 FROM audit_event
+					  WHERE group_id IS NOT DISTINCT FROM $1 AND action = $2
+					    AND meta->>'githubUserId' = $3 AND lower(meta->>'repo') = lower($4)
+					    AND meta->>$5 = $6
+					  LIMIT 1`,
+					[audit.groupId, audit.action, meta.githubUserId, meta.repo, key, String(meta[key])]
+				);
+				if (rows.length) return;
+			}
+			await auditIn(client, audit);
+		});
+		await audited(sql, values, null);
+	};
 	return {
 		async group(slug) {
 			const { rows } = await client.query<{ id: string; slug: string }>(
@@ -624,9 +734,11 @@ function pgTx(client: Client): RepoAccessTx {
 				repo: string;
 				unconfirmed: boolean;
 				revoked: boolean;
+				invited_at: string | null;
 			}>(
 				`SELECT github_user_id::text AS uid, login, state, repo, invited_at IS NULL AS unconfirmed,
-				        revoked_at IS NOT NULL AS revoked
+				        revoked_at IS NOT NULL AS revoked,
+				        to_char(invited_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS invited_at
 				   FROM repo_grant ORDER BY github_user_id`
 			);
 			const foreign = [
@@ -638,7 +750,8 @@ function pgTx(client: Client): RepoAccessTx {
 				login: r.login,
 				state: r.state,
 				...(r.unconfirmed ? { unconfirmed: true } : {}),
-				...(r.revoked ? { revoked: true } : {})
+				...(r.revoked ? { revoked: true } : {}),
+				...(r.invited_at ? { invitedAt: r.invited_at } : {})
 			}));
 		},
 		async refreshLogins(users) {
@@ -662,17 +775,19 @@ function pgTx(client: Client): RepoAccessTx {
 				null
 			),
 		confirmInvite: (id, login, audit) =>
-			audited(
+			auditFirst(
+				'invitationId',
+				audit,
 				`UPDATE repo_grant SET login = $2, invited_at = now() WHERE github_user_id = $1`,
-				[id, login],
-				audit
+				[id, login]
 			),
 		markGranted: (id, login, audit) =>
-			audited(
+			auditFirst(
+				'invitedAt',
+				audit,
 				`UPDATE repo_grant SET login = $2, state = 'granted', granted_at = now()
 				  WHERE github_user_id = $1`,
-				[id, login],
-				audit
+				[id, login]
 			),
 		drop: (id, audit) => audited(`DELETE FROM repo_grant WHERE github_user_id = $1`, [id], audit),
 		markRevoked: (id, audit) =>
@@ -819,11 +934,15 @@ export async function grantStateFor(
 	return rows[0]?.state ?? null;
 }
 
+// `unmanaged`: no grant, and a run found the account holding access this
+// feature could not prove it granted (repo-access.grant-unconfirmed), so the
+// sync will neither invite nor remove them.
 export type LinkedMemberRow = {
 	id: string;
 	name: string;
 	login: string | null;
 	state: GrantState | null;
+	unmanaged?: boolean;
 };
 
 export async function repoAccessOverview(
@@ -835,7 +954,13 @@ export async function repoAccessOverview(
 }> {
 	const { query } = await pg();
 	const members = await query<LinkedMemberRow>(
-		`SELECT m.id, coalesce(m.name, '') AS name, m.github_login AS login, g.state
+		`SELECT m.id, coalesce(m.name, '') AS name, m.github_login AS login, g.state,
+		        g.state IS NULL AND EXISTS (
+		          SELECT 1 FROM audit_event a
+		           WHERE a.group_id = m.group_id AND a.action = 'repo-access.grant-unconfirmed'
+		             AND a.meta->>'githubUserId' = m.github_user_id::text
+		             AND lower(a.meta->>'repo') = lower($2)
+		        ) AS unmanaged
 		   FROM member m LEFT JOIN repo_grant g
 		     ON g.github_user_id = m.github_user_id AND lower(g.repo) = lower($2)
 		    AND g.revoked_at IS NULL

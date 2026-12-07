@@ -129,7 +129,8 @@ test('R3 R8: a new member is invited with the configured permission, recorded an
 		githubUserId: '11',
 		login: 'ada',
 		permission: 'pull',
-		memberId: 'm11'
+		memberId: 'm11',
+		invitationId: 900
 	});
 });
 

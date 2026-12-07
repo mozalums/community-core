@@ -57,7 +57,13 @@ export function assertRepoAccessConfig(
 
 export type RepoUser = { id: string; login: string };
 export type Collaborator = RepoUser & { role: string };
-export type Invitation = RepoUser & { invitationId: number; expired: boolean };
+// `inviter` is the login of whoever sent it; an invitation this app sent
+// names the app's bot account (see RepoClient.appBot).
+export type Invitation = RepoUser & {
+	invitationId: number;
+	expired: boolean;
+	inviter: string | null;
+};
 
 // What a failed call tells the sync: which call, the status (null when GitHub
 // never answered), and whether GitHub said to slow down. GitHub caps how many
@@ -84,6 +90,8 @@ export interface RepoClient {
 	owner(): Promise<{ login: string; organization: boolean }>;
 	collaborators(): Promise<Collaborator[]>;
 	invitations(): Promise<Invitation[]>;
+	// The login GitHub shows as the inviter on invitations this app sends.
+	appBot(): Promise<string>;
 	orgMembers(org: string): Promise<RepoUser[]>;
 	// The account's current login, or null when the id no longer exists.
 	user(id: string): Promise<RepoUser | null>;
@@ -230,11 +238,23 @@ export function createRepoClient(
 				id: number;
 				expired?: boolean;
 				invitee?: { id: number; login: string } | null;
+				inviter?: { login?: unknown } | null;
 			}>('invitations', 'GET /repos/{owner}/{repo}/invitations', { owner, repo: name });
 			return rows.flatMap((r) => {
 				const u = asUser(r.invitee);
-				return u ? [{ ...u, invitationId: r.id, expired: r.expired === true }] : [];
+				const inviter = typeof r.inviter?.login === 'string' ? r.inviter.login : null;
+				return u ? [{ ...u, invitationId: r.id, expired: r.expired === true, inviter }] : [];
 			});
+		},
+		async appBot() {
+			try {
+				const { data } = await app.octokit.request('GET /app');
+				const slug = (data as { slug?: unknown } | null)?.slug;
+				if (typeof slug !== 'string' || !slug) throw new Error('GET /app named no slug');
+				return `${slug}[bot]`;
+			} catch (e) {
+				throw callError('app', e);
+			}
 		},
 		async orgMembers(org) {
 			const rows = await pages<{ id: number; login: string }>(

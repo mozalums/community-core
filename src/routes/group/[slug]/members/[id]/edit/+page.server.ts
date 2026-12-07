@@ -23,6 +23,7 @@ import { skinCopy } from '$lib/server/skin-copy';
 import { PASSKEYS_ENABLED, reauthState, sessionIsFresh } from '$lib/server/passkeys';
 import { GITHUB_LINK_ENABLED } from '$lib/server/github-link';
 import { unlinkGithub } from '$lib/server/github-link-store';
+import { REPO_ACCESS, grantStateFor } from '$lib/server/repo-access';
 import { readIdentityIn, type Client } from '$lib/server/email-change-core';
 import { SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS } from '$lib/server/session-store';
 import { actorOf } from '$lib/server/audit-core';
@@ -99,7 +100,15 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 				? { fresh: sessionIsFresh(locals.session), email: member.email }
 				: null,
 		// Owner only: the account linked is whoever finishes the GitHub flow.
-		github: GITHUB_LINK_ENABLED && canDelete ? { login: member.githubLogin ?? null } : null,
+		github:
+			GITHUB_LINK_ENABLED && canDelete
+				? {
+						login: member.githubLogin ?? null,
+						...(REPO_ACCESS && REPO_ACCESS.group === group.slug && member.githubLogin
+							? { repo: { name: REPO_ACCESS.repo, state: await grantStateFor(member.id) } }
+							: {})
+					}
+				: null,
 		// Owner only, like the passkeys: whoever sets the address owns the account.
 		emailChange: canDelete
 			? {

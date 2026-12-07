@@ -1135,6 +1135,37 @@ export const MIGRATIONS: Migration[] = [
 			CREATE UNIQUE INDEX IF NOT EXISTS member_group_github_user_idx
 				ON member (group_id, github_user_id) WHERE github_user_id IS NOT NULL;
 		`
+	},
+	{
+		// The collaborator grants repo access made (src/lib/server/repo-access.ts),
+		// and nothing else: a sync revokes only an id with a row here, so a
+		// collaborator someone added by hand is never this feature's to remove.
+		// A row goes when its revoke succeeds. `repo` is the repository the grant
+		// was made on, so a changed repo_access.repo never acts on another repo's
+		// grants. invited_at stays null until GitHub confirms the invitation
+		// exists: a row written before an invite whose answer was lost.
+		// revoked_at marks a revoke GitHub completed and the audit recorded while
+		// the row's deletion rolled back; the next run deletes it without a
+		// second audit. repo_sync is the last run, one row.
+		version: 25,
+		name: 'repo_access',
+		sql: /* sql */ `
+			CREATE TABLE IF NOT EXISTS repo_grant (
+				github_user_id bigint PRIMARY KEY,
+				login          text NOT NULL,
+				state          text NOT NULL CHECK (state IN ('invited', 'granted')),
+				invited_at     timestamptz,
+				granted_at     timestamptz,
+				repo           text NOT NULL,
+				revoked_at     timestamptz
+			);
+			CREATE TABLE IF NOT EXISTS repo_sync (
+				id      boolean PRIMARY KEY DEFAULT true CHECK (id),
+				ran_at  timestamptz NOT NULL,
+				outcome text NOT NULL,
+				detail  text
+			);
+		`
 	}
 ];
 

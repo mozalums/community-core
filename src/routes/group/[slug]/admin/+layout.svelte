@@ -14,6 +14,9 @@
 		{ href: `${base}/admin/import`, label: 'Import roster', icon: 'import' },
 		{ href: `${base}/admin/landing`, label: 'Landing page', icon: 'landing' },
 		{ href: `${base}/admin/access`, label: 'Admin access', icon: 'access' },
+		...(data.repoAccess
+			? [{ href: `${base}/admin/repo-access`, label: 'Repo access', icon: 'access' }]
+			: []),
 		{ href: `${base}/admin/audit`, label: 'Audit trail', icon: 'audit' }
 	]);
 

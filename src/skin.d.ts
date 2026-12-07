@@ -13,6 +13,7 @@ declare module '$skin/skin.yaml' {
 	export const analytics: Skin['analytics'];
 	export const auth: Skin['auth'];
 	export const github_link: Skin['github_link'];
+	export const repo_access: Skin['repo_access'];
 	export const usernames: Skin['usernames'];
 	export const fields: Skin['fields'];
 	export const theme: import('$lib/skin/theme').Theme;

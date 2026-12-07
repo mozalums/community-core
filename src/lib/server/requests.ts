@@ -20,6 +20,7 @@ import {
 	ownValue
 } from '$lib/server/field-schema';
 import { createMemberIn, type Patch } from '$lib/server/member-write';
+import { requestRepoSync } from '$lib/server/repo-access';
 import { profileHref } from '$lib/server/profile-url';
 import { linkHref, storedLinks, type LinkEntry } from '$lib/links';
 import type { Group } from '$lib/server/groups';
@@ -188,7 +189,7 @@ export async function approveRequest(
 	id: string,
 	actor: Actor
 ): Promise<Approved | null> {
-	return withTransaction(async (client) => {
+	const approved = await withTransaction(async (client) => {
 		const { rows } = await client.query<{ email: string; data: Record<string, unknown> }>(
 			`SELECT email::text AS email, data FROM access_request
 			  WHERE id = $1 AND group_id = $2 AND status = 'pending'
@@ -226,6 +227,8 @@ export async function approveRequest(
 		});
 		return { email, memberId };
 	});
+	if (approved) requestRepoSync('request-approved');
+	return approved;
 }
 
 // access_request.data holds checkboxes in stored form ("TRUE"/"FALSE"); the

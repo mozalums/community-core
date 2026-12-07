@@ -212,6 +212,7 @@ const everyKeyYaml = () =>
 	'\nanalytics:\n  provider: fathom\n  site: ABCDEFGH\n' +
 	'\nauth:\n  passkeys: true\n' +
 	'\ngithub_link: {}\n' +
+	'\nrepo_access:\n  repo: example/skin\n  group: example\n  permission: triage\n' +
 	'\nusernames:\n  reserved: [crew]\n';
 
 test('R2: the Skin type and the validator come from the one definition in schema.ts', () => {
@@ -869,6 +870,14 @@ const SKIN_SUBJECT: Record<string, string> = {
 		"deploy/run.sh and the dev overlay finding the site's tracked dev settings through a host's SKIN_DIR"
 };
 
+// Tests that launch another test file in a child process and hand it the
+// default skin by name, which selects nothing the package command does not.
+// Only that one literal is set aside; any other selection in them still counts.
+const DEFAULT_SKIN_CHILD = new Set([
+	'src/lib/server/repo-access-db-isolation.review-probe.test.ts'
+]);
+const DEFAULT_SKIN_FOR_CHILD = /SKIN_DIR: 'skin\/default'/g;
+
 test('R7: no application test selects a skin, by environment, by directory or by reading another skin as data', () => {
 	const all = testFiles();
 	const tests = all.filter((p) => !(p in SKIN_SUBJECT));
@@ -890,7 +899,9 @@ test('R7: no application test selects a skin, by environment, by directory or by
 		/(?<!\$skin\/)skin\.yaml/.test(text) ||
 		/cpSync\(\s*['"`]skin\//.test(text);
 	assert.deepEqual(
-		tests.filter((p) => selects(read(p))),
+		tests.filter((p) =>
+			selects(DEFAULT_SKIN_CHILD.has(p) ? read(p).replace(DEFAULT_SKIN_FOR_CHILD, '') : read(p))
+		),
 		[],
 		'an application test must load the default skin'
 	);
@@ -2101,5 +2112,42 @@ test('a custom icon with no file under static/ is refused at load', () => {
 		);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+// repo_access (src/lib/server/repo-access.ts): its own refusals, since a sync
+// that could grant more than triage would let a membership approval push code.
+const withRepoAccess = (block: string, link = true) =>
+	`${defaultYaml()}\n${link ? 'github_link: {}\n' : ''}repo_access:\n${block}`;
+
+test('F2 R1: repo_access without github_link is refused, naming the reason', () => {
+	const e = refusal(() => parseSkin(withRepoAccess('  repo: example/skin\n', false), 'skin.yaml'));
+	assert.equal(e.issues[0].path, 'repo_access');
+	assert.match(e.message, /github_link/);
+});
+
+test('F2 R1 R8: permission push is refused; pull and triage are the only values', () => {
+	const e = refusal(() =>
+		parseSkin(withRepoAccess('  repo: example/skin\n  permission: push\n'), 'skin.yaml')
+	);
+	assert.equal(e.issues[0].path, 'repo_access.permission');
+	assert.match(e.issues[0].expected, /one of pull, triage/);
+	for (const p of ['admin', 'maintain', 'write']) {
+		refusal(() =>
+			parseSkin(withRepoAccess(`  repo: example/skin\n  permission: ${p}\n`), 'skin.yaml')
+		);
+	}
+	const ok = parseSkin(withRepoAccess('  repo: example/skin\n  permission: triage\n'), 'skin.yaml');
+	assert.equal(ok.repo_access?.permission, 'triage');
+	assert.equal(
+		parseSkin(withRepoAccess('  repo: example/skin\n'), 'skin.yaml').repo_access?.permission,
+		undefined
+	);
+});
+
+test('F2 R1: repo_access.repo must be owner/name', () => {
+	for (const repo of ['skin', 'a/b/c', 'https://github.com/a/b', '-a/b']) {
+		const e = refusal(() => parseSkin(withRepoAccess(`  repo: "${repo}"\n`), 'skin.yaml'));
+		assert.equal(e.issues[0].path, 'repo_access.repo', repo);
 	}
 });

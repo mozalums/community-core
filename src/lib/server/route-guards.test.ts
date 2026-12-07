@@ -63,7 +63,14 @@ const writes = {
 	auditIn: mock.fn(async (_c: unknown, _e: unknown) => {}),
 	audit: mock.fn(async (_e: unknown) => {}),
 	previewImport: mock.fn(async () => ({ ok: false, errors: ['stub'], warnings: [] })),
-	applyImportPlan: mock.fn(async () => ({ ok: false, message: 'stub' }))
+	applyImportPlan: mock.fn(async () => ({ ok: false, message: 'stub' })),
+	syncRepoAccess: mock.fn(async () => ({
+		outcome: 'ok',
+		invited: [],
+		accepted: [],
+		revoked: [],
+		detail: null
+	}))
 };
 
 // Flipped per test: the only difference between the reject and the allow case.
@@ -96,6 +103,19 @@ mock.module('$lib/server/members', {
 		countMembers: async () => 0
 	}
 });
+// Repo access configured for this group, so its Sync now action is reachable;
+// a sync is a write, since it invites and revokes collaborators.
+mock.module('$lib/server/repo-access', {
+	namedExports: {
+		REPO_ACCESS: { repo: 'example/skin', group: GROUP.slug, permission: 'pull' },
+		syncRepoAccess: writes.syncRepoAccess,
+		requestRepoSync: () => {},
+		grantStateFor: async () => null,
+		repoAccessOverview: async () => ({ members: [], lastRun: null }),
+		failureAction: () => ({ kind: 'wait', text: '' })
+	}
+});
+
 mock.module('$lib/server/requests', {
 	namedExports: {
 		listRequests: async () => [],

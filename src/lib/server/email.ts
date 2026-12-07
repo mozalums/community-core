@@ -69,6 +69,45 @@ export async function sendMembershipRequestNotice(args: {
 }
 
 /**
+ * Tell the operators a repo-access sync failed, once per failure streak, with
+ * the one thing to do about it. Best-effort. Returns false when
+ * NOTIFY_ADMIN_ADDRESS names nobody.
+ */
+export async function sendRepoSyncFailureNotice(args: {
+	repo: string;
+	detail: string;
+	action: { text: string };
+	adminUrl: string;
+}): Promise<boolean> {
+	const recipients = (env.NOTIFY_ADMIN_ADDRESS ?? '')
+		.split(',')
+		.map((s) => s.trim())
+		.filter(Boolean);
+	if (!recipients.length) return false;
+	const html = `<div style="font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;color:#111827;line-height:1.5">
+<p style="margin:0 0 12px">The repo access sync for <strong>${esc(args.repo)}</strong> failed.</p>
+<p style="margin:0 0 12px"><strong>What to do:</strong> ${esc(args.action.text)}</p>
+<p style="margin:0 0 20px;color:#6b7280">Reason: ${esc(args.detail)}</p>
+<a href="${esc(args.adminUrl)}" style="display:inline-block;background:${theme.light.accent};color:${theme.light.accentContrast};text-decoration:none;font-weight:600;padding:10px 18px;border-radius:9999px">Open repo access &rarr;</a>
+<p style="margin:20px 0 0;color:#6b7280">You get this once when syncing starts to fail, not on every failed run.</p>
+</div>`;
+	const text =
+		`The repo access sync for ${args.repo} failed.\n\n` +
+		`What to do: ${args.action.text}\n\nReason: ${args.detail}\n\n` +
+		`Repo access: ${args.adminUrl}\n\n` +
+		`You get this once when syncing starts to fail, not on every failed run.\n`;
+	await sendMail({
+		fromName: COMPANY_NAME,
+		to: recipients,
+		subject: `Repo access sync failed: ${args.repo}`,
+		html,
+		text,
+		tag: 'repo-sync-failure'
+	});
+	return true;
+}
+
+/**
  * Tell an approved requester they're in, with a button to sign in. Best-effort —
  * callers should not fail the approval if this throws.
  */

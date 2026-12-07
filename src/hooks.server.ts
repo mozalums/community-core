@@ -15,6 +15,9 @@ import {
 	assertGithubLinkConfig,
 	isGithubCallback
 } from '$lib/server/github-link';
+import { assertRepoAccessConfig } from '$lib/server/github-app';
+import { startRepoAccessSync } from '$lib/server/repo-access';
+import { repo_access } from '$skin/skin.yaml';
 import { ensureSchema } from '$lib/server/schema';
 import { startAuditPruner } from '$lib/server/audit';
 import { securityHeaders } from '$lib/server/security-headers';
@@ -330,6 +333,15 @@ try {
 	throw e;
 }
 
+// A skin that turns repo access on without the GitHub App would come up and
+// fail its first sync an hour later, with nobody watching the log.
+try {
+	assertRepoAccessConfig(repo_access, env);
+} catch (e) {
+	log.error('boot.repo-access-refused', { error: e as Error });
+	throw e;
+}
+
 // The backstop half of the migration contract: `pnpm migrate` runs as a deploy
 // step before the container starts, so this finds the schema current and does
 // nothing. It stays because `restart: unless-stopped` restarts this container
@@ -343,6 +355,9 @@ void ensureSchema();
 // after boot, by which time ensureSchema has created the table. See docs/features.md,
 // Audit trail.
 startAuditPruner();
+
+// Hourly, on the same in-process footing; off unless the skin sets repo_access.
+startRepoAccessSync(env);
 
 // Parsed at module load, so a deployment that meant to be gated and mistyped
 // SITE_GATE fails to start instead of coming up open. Host-only, like the

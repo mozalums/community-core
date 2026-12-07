@@ -815,14 +815,36 @@ export async function githubBlockedIn(
 	return rows.length > 0;
 }
 
+// Access GitHub still shows for an account the sync no longer owns. Each of
+// these audits records the sync dropping its grant while leaving the access in
+// place: it never proved the invite was its own (grant-unconfirmed), GitHub
+// answered an invite with an existing collaborator (invite-hit-collaborator),
+// or the collaborator became an org member or gained a role above triage
+// (revoke-skipped). A later invite or revoke for the same id ends that state,
+// so the latest of these events decides. Used with no live grant for the id.
+const OWNERSHIP_EXITS = [
+	'repo-access.grant-unconfirmed',
+	'repo-access.invite-hit-collaborator',
+	'repo-access.revoke-skipped'
+];
+export const unmanagedSql = (groupId: string, githubUserId: string, repo: string) => `coalesce((
+	  SELECT a.action IN (${OWNERSHIP_EXITS.map((x) => `'${x}'`).join(', ')}) FROM audit_event a
+	   WHERE a.group_id = ${groupId} AND a.meta->>'githubUserId' = ${githubUserId}
+	     AND lower(a.meta->>'repo') = lower(${repo})
+	     AND a.action IN (${[...OWNERSHIP_EXITS, 'repo-access.invited', 'repo-access.revoked']
+				.map((x) => `'${x}'`)
+				.join(', ')})
+	   ORDER BY a.id DESC LIMIT 1
+	), false)`;
+
 // A repo access request is for one GitHub id. A link change drops it, so an
 // approval never applies to another account; a denial stays, so its cooldown
 // holds whichever account the member links next.
 //
-// `was` is the link the member held before this change. Its login names the
-// dropped request in the audit row only when the request was for that same
-// id: the row stores no login, and the account linked afterward is not the
-// one the request named.
+// The audit row names the request's own account: the login it was made under,
+// or, for a request stored without one, `was` (the link the member held before
+// this change) when that link is the request's id. Never the account linked
+// afterward, which is not the one the request named.
 async function dropRequestIn(
 	client: Client,
 	r: Pick<GithubLinkInput, 'group' | 'memberId' | 'actor' | 'repo'>,
@@ -830,11 +852,15 @@ async function dropRequestIn(
 	keep: { githubUserId: string } | null,
 	was: { githubUserId: string | null; login: string | null }
 ): Promise<void> {
-	const { rows } = await client.query<{ github_user_id: string; state: string }>(
+	const { rows } = await client.query<{
+		github_user_id: string;
+		github_login: string | null;
+		state: string;
+	}>(
 		`DELETE FROM repo_access_request
 		  WHERE member_id = $1 AND (state <> 'denied' OR $3::boolean)
 		    AND ($2::bigint IS NULL OR github_user_id <> $2::bigint)
-		  RETURNING github_user_id::text AS github_user_id, state`,
+		  RETURNING github_user_id::text AS github_user_id, github_login, state`,
 		[r.memberId, keep?.githubUserId ?? null, reason === 'blocked']
 	);
 	for (const row of rows) {
@@ -849,7 +875,7 @@ async function dropRequestIn(
 				repo: r.repo ?? null,
 				memberId: r.memberId,
 				githubUserId: row.github_user_id,
-				login: row.github_user_id === was.githubUserId ? was.login : null,
+				login: row.github_login ?? (row.github_user_id === was.githubUserId ? was.login : null),
 				state: row.state,
 				reason
 			}

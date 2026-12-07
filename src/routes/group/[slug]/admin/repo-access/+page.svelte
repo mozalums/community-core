@@ -8,16 +8,18 @@
 		'rounded-md border border-gray-300 px-3 py-1 text-sm font-medium text-gray-700 transition hover:bg-gray-50 dark:border-neutral-600 dark:text-neutral-300 dark:hover:bg-white/5';
 	const DAY = 24 * 60 * 60 * 1000;
 	const day = (iso: string) => iso.slice(0, 10);
-	// An account made in the last 30 days is the one worth a second look.
+	// Every known creation time shows its date and age; an account made in the
+	// last 30 days is also flagged as the one worth a second look.
 	function age(iso: string | null): { text: string; young: boolean } {
 		if (!iso) return { text: 'unknown', young: false };
-		const days = Math.floor((Date.now() - new Date(iso).getTime()) / DAY);
-		if (days < 30)
-			return {
-				text: `created ${days === 1 ? '1 day' : `${days} days`} ago (${day(iso)})`,
-				young: true
-			};
-		return { text: `created ${day(iso)}`, young: false };
+		const days = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / DAY));
+		const ago =
+			days < 60
+				? `${days} ${days === 1 ? 'day' : 'days'}`
+				: days < 730
+					? `${Math.floor(days / 30)} months`
+					: `${Math.floor(days / 365)} years`;
+		return { text: `created ${ago} ago (${day(iso)})`, young: days < 30 };
 	}
 </script>
 

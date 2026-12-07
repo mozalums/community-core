@@ -1178,6 +1178,9 @@ export const MIGRATIONS: Migration[] = [
 		//
 		// repo_access_request.id is new on every request, so an admin's decision
 		// names the request it was shown and cannot land on a replacement.
+		// repo_access_request.github_login is the login the request was made
+		// under, so an audit of its deletion names its own account even after
+		// the member has linked another (a denial outlives that).
 		// github_block.account_id is the GitHub id the block knew when it was
 		// made, kept apart from github_user_id, which is the block's target.
 		version: 26,
@@ -1187,6 +1190,7 @@ export const MIGRATIONS: Migration[] = [
 				member_id         uuid PRIMARY KEY REFERENCES member(id) ON DELETE CASCADE,
 				id                uuid NOT NULL DEFAULT gen_random_uuid(),
 				github_user_id    bigint NOT NULL,
+				github_login      text,
 				state             text NOT NULL CHECK (state IN ('requested', 'approved', 'denied')),
 				requested_at      timestamptz NOT NULL DEFAULT now(),
 				decided_at        timestamptz,
@@ -1217,11 +1221,21 @@ export const MIGRATIONS: Migration[] = [
 				changed_at timestamptz NOT NULL DEFAULT now()
 			);
 			INSERT INTO repo_access_request
-				(member_id, github_user_id, state, requested_at, decided_at, decided_by)
-			SELECT m.id, m.github_user_id, 'approved', coalesce(g.invited_at, now()), now(), 'system:migration'
+				(member_id, github_user_id, github_login, state, requested_at, decided_at, decided_by)
+			SELECT m.id, m.github_user_id, m.github_login, 'approved', coalesce(g.invited_at, now()), now(),
+			       'system:migration'
 			  FROM member m JOIN repo_grant g ON g.github_user_id = m.github_user_id
 			 WHERE g.state IN ('invited', 'granted') AND g.revoked_at IS NULL
 			ON CONFLICT (member_id) DO NOTHING;
+		`
+	},
+	{
+		// 26 creates repo_access_request.github_login; a database that applied an
+		// earlier 26 without it gets it here.
+		version: 27,
+		name: 'repo_access_request_login',
+		sql: /* sql */ `
+			ALTER TABLE repo_access_request ADD COLUMN IF NOT EXISTS github_login text;
 		`
 	}
 ];

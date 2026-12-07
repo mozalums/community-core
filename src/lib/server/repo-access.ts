@@ -48,7 +48,7 @@ import {
 	type RepoUser
 } from '$lib/server/github-app';
 import { log } from '$lib/server/log';
-import { refreshGithubLoginsIn, type Client } from '$lib/server/member-write-core';
+import { refreshGithubLoginsIn, unmanagedSql, type Client } from '$lib/server/member-write-core';
 
 // Loaded on first use: the writes that trigger a sync import this module, and
 // with the feature off nothing here ever needs a pool.
@@ -1045,9 +1045,9 @@ export async function grantStateFor(
 	return rows[0]?.state ?? null;
 }
 
-// `unmanaged`: no grant, and a run found the account holding access this
-// feature could not prove it granted (repo-access.grant-unconfirmed), so the
-// sync will neither invite nor remove them. Such a row stays listed with or
+// `unmanaged`: no grant, and the sync's last word on the account left access
+// on GitHub it does not own (see unmanagedSql), so the sync will neither
+// invite nor remove them. Such a row stays listed with or
 // without an approval, because the access stays on GitHub until someone
 // removes it there. `wanted`: the sync wants this member; a row with a grant
 // and without it is one the next run revokes. `githubUserId` and `requestId`
@@ -1076,12 +1076,7 @@ export async function repoAccessOverview(
 		`SELECT id, name, login, state, wanted, unmanaged, "githubUserId", "requestId" FROM (
 		   SELECT m.id, coalesce(m.name, '') AS name, m.github_login AS login, g.state,
 		          ${WANTED_SQL} AS wanted,
-		          g.state IS NULL AND EXISTS (
-		            SELECT 1 FROM audit_event a
-		             WHERE a.group_id = m.group_id AND a.action = 'repo-access.grant-unconfirmed'
-		               AND a.meta->>'githubUserId' = m.github_user_id::text
-		               AND lower(a.meta->>'repo') = lower($2)
-		          ) AS unmanaged,
+		          g.state IS NULL AND ${unmanagedSql('m.group_id', 'm.github_user_id::text', '$2')} AS unmanaged,
 		          m.github_user_id::text AS "githubUserId",
 		          (SELECT r.id FROM repo_access_request r
 		            WHERE r.member_id = m.id AND r.github_user_id = m.github_user_id

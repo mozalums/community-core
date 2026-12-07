@@ -1104,3 +1104,67 @@ test(
 		assert.equal(row?.requestId, null);
 	}
 );
+
+test('audit F3 R3 R5: access kept after a role elevation remains visible for manual removal', opts, async () => {
+  const m = await member('promoted-access', 1801);
+  await link(m);
+  await own('requestRepoAccess', m);
+  await adminDo('approve', await shown(m));
+  await sync();
+  assert.ok(invited(m));
+  gh.accept(m.gid);
+  await sync();
+  gh.collaborators.set(m.gid, { id: m.gid, login: m.login, role: 'write' });
+  await adminDo('remove', await shown(m));
+  await sync();
+  assert.equal(await request(m), null);
+  assert.equal(gh.collaborators.has(m.gid), true, 'F2 must leave the elevated access alone');
+  const [skipped] = await audits('repo-access.revoke-skipped');
+  assert.equal(skipped.meta.githubUserId, String(m.gid));
+  assert.equal(skipped.meta.reason, 'role write');
+  const after = await page.load(event(SLUG, ADMIN, '/admin/repo-access'));
+  assert.equal(after.members.find((x: { id: string }) => x.id === m.id)?.unmanaged, true,
+    'the remaining elevated access must stay visible with the manual GitHub action');
+});
+
+test('audit F3 R4 R7: blocking after relinking retains the denied request account in its deletion audit', opts, async () => {
+  const m = await member('denial-original', 1802);
+  await link(m);
+  await own('requestRepoAccess', m);
+  await adminDo('deny', { ...(await shown(m)), reason: 'Not yet' });
+  await link(m, 1803, 'denial-replacement');
+  assert.equal((await request(m))?.gid, '1802');
+  await adminDo('block', { memberId: m.id });
+  assert.equal(await request(m), null);
+  const [dropped] = await audits('repo-access.request-dropped');
+  assert.equal(dropped.meta.reason, 'blocked');
+  assert.equal(dropped.meta.githubUserId, '1802');
+  assert.equal(dropped.meta.login, 'denial-original',
+    'a surviving denial must retain its own login through relinking and deletion');
+});
+
+test('audit F3 R5: removing an unmanaged approval still requests the sync after commit', opts, async () => {
+  const m = await member('unmanaged-sync', 1804);
+  await link(m);
+  await own('requestRepoAccess', m);
+  await adminDo('approve', await shown(m));
+  await sync();
+  await pool!.query(`DELETE FROM repo_grant`);
+  await pool!.query(`INSERT INTO repo_grant (github_user_id, login, state, repo, invited_at)
+    VALUES ($1, $2, 'invited', $3, NULL)`, [m.gid, m.login, REPO]);
+  gh.invitations.length = 0;
+  gh.collaborators.set(m.gid, { id: m.gid, login: m.login, role: 'read' });
+  await sync();
+  const fields = await shown(m);
+  const { removeAccess } = await import('./repo-access-requests');
+  const reasons: string[] = [];
+  const out = await removeAccess({
+    group: groups[SLUG], memberId: m.id, user: ADMIN,
+    actor: { actorSubject: ADMIN.subject, actorEmail: ADMIN.email },
+    githubUserId: fields.githubUserId, requestId: fields.requestId
+  }, { sync: (reason) => reasons.push(reason) });
+  assert.equal(out, 'unmanaged');
+  assert.equal(await request(m), null);
+  assert.deepEqual(reasons, ['repo-access-removed'],
+    'deleting an approval must request a sync even when the access is unmanaged');
+});

@@ -18,6 +18,7 @@ import {
 	githubBlockedIn,
 	ownsMemberRow,
 	unlinkBlockedIn,
+	unmanagedSql,
 	type Actor,
 	type Client
 } from '$lib/server/member-write-core';
@@ -228,11 +229,12 @@ export async function requestAccess(
 			const created = m.github_user_id === linkedId ? createdAt : null;
 			await c.query(
 				`INSERT INTO repo_access_request
-			   (member_id, github_user_id, state, requested_at, decided_at, decided_by, reason, github_created_at)
-			 VALUES ($1, $2, $3, now(), CASE WHEN $4 THEN now() END, CASE WHEN $4 THEN $5 END, NULL, $6)
+			   (member_id, github_user_id, github_login, state, requested_at, decided_at, decided_by, reason, github_created_at)
+			 VALUES ($1, $2, $7, $3, now(), CASE WHEN $4 THEN now() END, CASE WHEN $4 THEN $5 END, NULL, $6)
 			 ON CONFLICT (member_id) DO UPDATE SET
 			   id = gen_random_uuid(),
-			   github_user_id = EXCLUDED.github_user_id, state = EXCLUDED.state,
+			   github_user_id = EXCLUDED.github_user_id, github_login = EXCLUDED.github_login,
+			   state = EXCLUDED.state,
 			   requested_at = now(), decided_at = EXCLUDED.decided_at,
 			   decided_by = EXCLUDED.decided_by, reason = NULL,
 			   github_created_at = EXCLUDED.github_created_at`,
@@ -242,7 +244,8 @@ export async function requestAccess(
 					automatic ? 'approved' : 'requested',
 					automatic,
 					SYSTEM.actorSubject,
-					created
+					created,
+					m.github_login
 				]
 			);
 			const who = { memberId: r.memberId, githubUserId: m.github_user_id, login: m.github_login };
@@ -487,7 +490,9 @@ export async function removeAccess(
 ): Promise<RemoveOutcome> {
 	const cfg = configFor(a.group, deps);
 	if (!cfg) return 'off';
+	let deleted = false;
 	const out = await withTransaction(async (c): Promise<RemoveOutcome> => {
+		deleted = false;
 		await c.query(GROUP_LOCK_SQL, [a.group.id]);
 		const { rows: members } = await c.query<{ uid: string | null }>(
 			`SELECT github_user_id::text AS uid FROM member
@@ -502,6 +507,7 @@ export async function removeAccess(
 		if (row?.state === 'approved' ? !shown || !bound(row, shown) : row && shown) return 'gone';
 		if (row?.state === 'approved') {
 			await c.query(`DELETE FROM repo_access_request WHERE member_id = $1`, [a.memberId]);
+			deleted = true;
 			await auditIn(
 				c,
 				entry(
@@ -519,18 +525,16 @@ export async function removeAccess(
 			          SELECT 1 FROM repo_grant
 			           WHERE github_user_id = $1::bigint AND lower(repo) = lower($2) AND revoked_at IS NULL
 			        ) AS granted,
-			        EXISTS (
-			          SELECT 1 FROM audit_event
-			           WHERE group_id = $3 AND action = 'repo-access.grant-unconfirmed'
-			             AND meta->>'githubUserId' = $1::bigint::text AND lower(meta->>'repo') = lower($2)
-			        ) AS unmanaged`,
+			        ${unmanagedSql('$3::uuid', '$1::bigint::text', '$2')} AS unmanaged`,
 			[a.githubUserId, cfg.repo, a.group.id]
 		);
 		if (held[0].granted) return 'revoking';
 		if (held[0].unmanaged) return 'unmanaged';
 		return row ? 'done' : 'gone';
 	});
-	if (out === 'revoking' || out === 'done') syncOf(deps)('repo-access-removed');
+	// Every committed approval deletion reconciles, unmanaged access included:
+	// the sync decides what it owns, and it leaves unmanaged access alone.
+	if (deleted || out === 'revoking' || out === 'done') syncOf(deps)('repo-access-removed');
 	return out;
 }
 

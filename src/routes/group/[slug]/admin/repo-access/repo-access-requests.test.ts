@@ -383,3 +383,14 @@ test('audit F3 R5: a grant without an approval still has a Remove access control
   assert.match(row, /Being removed/);
   assert.match(row, /Remove access/);
 });
+
+test('audit F3 R5: an older account shows its age as well as its creation date', async () => {
+  const data = await page.load(event('/group/example/admin/repo-access', ADMIN as never));
+  const createdAt = new Date(Date.now() - 45 * DAY - 1000).toISOString();
+  data.requests[0].githubCreatedAt = createdAt;
+  const html = render(AdminPage, { props: { data, form: null } as never }).body;
+  const row = html.match(/data-request="r1"[\s\S]*?<\/tr>/)![0];
+  const cell = row.match(/<td[^>]*data-young="false"[^>]*>([\s\S]*?)<\/td>/)![1];
+  assert.ok(cell.includes(createdAt.slice(0, 10)), 'the account creation date is shown');
+  assert.match(cell, /\b\d+\s+(?:days?|weeks?|months?|years?)\s+(?:ago|old)\b/, 'R5 requires the account age alongside its creation date');
+});

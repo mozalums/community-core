@@ -173,3 +173,13 @@ test('F4 invariant: no setting adds a field to what a guest receives', async () 
 		}
 	}
 });
+
+test('R6: random mode stays private while the showcase is disabled', async () => {
+	group.showcaseEnabled = false;
+	group.showcaseRandom = true;
+	const { data, headers } = await loadLanding();
+	assert.deepEqual(data.publicMembers, []);
+	assert.equal(showcaseQueries.length, 0);
+	assert.equal(ensured.length, 0);
+	assert.equal(headers['cache-control'], 'private, no-store');
+});

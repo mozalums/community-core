@@ -18,8 +18,9 @@ export const load: PageServerLoad = async ({ parent, params, url, setHeaders }) 
 	const group = await getGroupBySlug(params.slug);
 	if (!group) throw error(404, 'No such community');
 	// A shared cache holding one random draw would show every guest the same
-	// members until it expired.
-	if (group.showcaseEnabled && group.showcaseRandom) {
+	// members until it expired. Keyed on random alone so re-enabling the band
+	// never serves a page a cache stored while it was hidden.
+	if (group.showcaseRandom) {
 		setHeaders({ 'cache-control': 'private, no-store' });
 	}
 	return {

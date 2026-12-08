@@ -66,11 +66,15 @@ mock.module('$lib/server/groups', {
 		updateLandingMd: async (c: unknown) => {
 			writes.push({ name: 'updateLandingMd', inTx: inTx && c === CLIENT });
 			return '# old';
-		}
+		},
+		updateShowcaseSettings: async () => null
 	}
 });
 mock.module('$lib/server/members', {
-	namedExports: { resolveMember: async () => ({ member: null, firstLogin: false }) }
+	namedExports: {
+		resolveMember: async () => ({ member: null, firstLogin: false }),
+		countPublicMembers: async () => 0
+	}
 });
 mock.module('$lib/server/log', {
 	namedExports: { log: { debug() {}, info() {}, warn() {}, error() {} } }
@@ -117,7 +121,7 @@ function wroteInsideTx(name: string): void {
 }
 
 test('a landing save records before and after on the update’s own transaction', async () => {
-	const save = await action('admin/landing/', 'default');
+	const save = await action('admin/landing/', 'markdown');
 	await run(() => save(event(ADMIN, { md: '# new' })));
 	const e = only('landing.updated');
 	assert.equal(e.category, 'content');
@@ -127,7 +131,7 @@ test('a landing save records before and after on the update’s own transaction'
 });
 
 test('a landing save over the limit records the clipped text and its real length', async () => {
-	const save = await action('admin/landing/', 'default');
+	const save = await action('admin/landing/', 'markdown');
 	const md = 'y'.repeat(4000);
 	await run(() => save(event(ADMIN, { md })));
 	const e = only('landing.updated');

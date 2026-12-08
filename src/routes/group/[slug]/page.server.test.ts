@@ -18,7 +18,10 @@ const GROUP = {
 	id: 'a7c1e4f2-5b3d-4a80-9c6e-2f8b1d3e0a44',
 	slug: 'example',
 	name: 'Example Community',
-	landingMd: '## Welcome\n\nA private community directory.'
+	landingMd: '## Welcome\n\nA private community directory.',
+	showcaseEnabled: true,
+	showcaseMax: null,
+	showcaseRandom: false
 };
 
 // Rows as `listPublicMembers` reads them out of Postgres: the join is on the

@@ -70,8 +70,8 @@ mock.module('$lib/server/postgres', {
 });
 
 const tag = randomBytes(4).toString('hex');
-const A = { id: '', slug: `b40-a-${tag}`, name: 'B40 A', landingMd: null, status: 'active' };
-const B = { id: '', slug: `b40-b-${tag}`, name: 'B40 B', landingMd: null, status: 'active' };
+const A = { id: '', slug: `b40-a-${tag}`, name: 'B40 A', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false };
+const B = { id: '', slug: `b40-b-${tag}`, name: 'B40 B', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false };
 
 const user = (email: string) => ({ id: email, email, subject: `email:${email}`, name: email, image: '' });
 const VICTIM = user(`victim-${tag}@example.org`);

@@ -62,6 +62,9 @@ const GROUP = {
 	slug: 'example',
 	name: 'Example',
 	landingMd: null,
+	showcaseEnabled: true,
+	showcaseMax: null,
+	showcaseRandom: false,
 	status: 'active'
 };
 const MEMBER = {

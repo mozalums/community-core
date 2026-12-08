@@ -58,6 +58,9 @@ const GROUP = {
 	slug: 'f04-member-edit-roles',
 	name: 'F04 edit roles',
 	landingMd: null,
+	showcaseEnabled: true,
+	showcaseMax: null,
+	showcaseRandom: false,
 	status: 'active'
 };
 mock.module('$lib/server/groups', {

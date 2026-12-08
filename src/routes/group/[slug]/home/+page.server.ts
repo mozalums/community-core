@@ -15,7 +15,9 @@ export const load: PageServerLoad = async ({ locals, params, url, parent }) => {
 	const { member, isGroupAdmin } = await parent();
 	const group = await getGroupBySlug(params.slug);
 	if (!group) throw error(404, 'No such community');
-	const publicMembers = await listPublicMembers(group.id);
+	const publicMembers = group.showcaseEnabled
+		? await listPublicMembers(group.id, { max: group.showcaseMax, random: group.showcaseRandom })
+		: [];
 	return {
 		landingHtml: renderMarkdown(group.landingMd, { headingOffset: 1 }),
 		heroHtml: skinCopy('landing-hero'),
@@ -25,10 +27,12 @@ export const load: PageServerLoad = async ({ locals, params, url, parent }) => {
 		// usernames those links use; anyone else's payload carries none.
 		profileRefs:
 			member || isGroupAdmin
-				? await usernamesFor(
-						group.id,
-						publicMembers.map((m) => m.id)
-					)
+				? group.showcaseEnabled
+					? await usernamesFor(
+							group.id,
+							publicMembers.map((m) => m.id)
+						)
+					: {}
 				: null
 	};
 };

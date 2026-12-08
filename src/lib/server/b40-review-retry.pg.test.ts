@@ -35,8 +35,8 @@ mock.module('$lib/server/postgres', { namedExports: {
   }
 } });
 const tag = randomBytes(4).toString('hex');
-const A = { id: '', slug: `b40-retry-a-${tag}`, name: 'A', landingMd: null, status: 'active' };
-const B = { id: '', slug: `b40-retry-b-${tag}`, name: 'B', landingMd: null, status: 'active' };
+const A = { id: '', slug: `b40-retry-a-${tag}`, name: 'A', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false };
+const B = { id: '', slug: `b40-retry-b-${tag}`, name: 'B', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false };
 const email = `b40-retry-${tag}@example.org`;
 const owner = { id: email, email, subject: `email:${email}`, name: 'Owner', image: '' };
 const sid = 'session-used-by-both-groups';

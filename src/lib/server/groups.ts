@@ -9,7 +9,13 @@ export type Group = {
 	name: string;
 	landingMd: string | null;
 	status: string;
+	showcaseEnabled: boolean;
+	// Null means every opted-in member.
+	showcaseMax: number | null;
+	showcaseRandom: boolean;
 };
+
+export type ShowcaseSettings = Pick<Group, 'showcaseEnabled' | 'showcaseMax' | 'showcaseRandom'>;
 
 type GroupRow = {
 	id: string;
@@ -17,6 +23,9 @@ type GroupRow = {
 	name: string;
 	landing_md: string | null;
 	status: string;
+	showcase_enabled: boolean;
+	showcase_max: number | null;
+	showcase_random: boolean;
 };
 
 function mapGroup(r: GroupRow): Group {
@@ -25,14 +34,17 @@ function mapGroup(r: GroupRow): Group {
 		slug: r.slug,
 		name: r.name,
 		landingMd: r.landing_md,
-		status: r.status
+		status: r.status,
+		showcaseEnabled: r.showcase_enabled,
+		showcaseMax: r.showcase_max,
+		showcaseRandom: r.showcase_random
 	};
 }
 
-const GROUP_COLS = `id, slug, name, landing_md, status`;
+const GROUP_COLS = `id, slug, name, landing_md, status, showcase_enabled, showcase_max, showcase_random`;
 const IDENTITY_COLS = `id, slug, name, status`;
 
-export type GroupIdentity = Omit<Group, 'landingMd'>;
+export type GroupIdentity = Pick<Group, 'id' | 'slug' | 'name' | 'status'>;
 
 // `{ landing: false }` leaves landing_md out of the SELECT, for a caller that
 // has to resolve the group before it knows whether the requester may read it.
@@ -46,7 +58,7 @@ export async function getGroupBySlug(
 	opts?: { landing: false }
 ): Promise<Group | GroupIdentity | null> {
 	if (opts?.landing === false) {
-		const { rows } = await query<Omit<GroupRow, 'landing_md'>>(
+		const { rows } = await query<Pick<GroupRow, 'id' | 'slug' | 'name' | 'status'>>(
 			`SELECT ${IDENTITY_COLS} FROM "group" WHERE slug = $1 AND status = 'active'`,
 			[slug]
 		);
@@ -81,6 +93,41 @@ export async function updateLandingMd(
 		[groupId, md]
 	);
 	return rows[0]?.previous ?? null;
+}
+
+// Returns the settings it replaced, read under the same row lock as
+// updateLandingMd takes. updated_at moves only when a value did, so a save
+// that changes nothing leaves the row as it was.
+export async function updateShowcaseSettings(
+	db: Pick<pg.PoolClient, 'query'>,
+	groupId: string,
+	next: ShowcaseSettings
+): Promise<ShowcaseSettings | null> {
+	const { rows } = await db.query<{
+		showcase_enabled: boolean;
+		showcase_max: number | null;
+		showcase_random: boolean;
+	}>(
+		`UPDATE "group" g
+		    SET showcase_enabled = $2, showcase_max = $3, showcase_random = $4,
+		        updated_at = CASE
+		          WHEN (old.showcase_enabled, old.showcase_max, old.showcase_random)
+		               IS DISTINCT FROM ($2::boolean, $3::integer, $4::boolean)
+		          THEN now() ELSE g.updated_at END
+		   FROM (SELECT showcase_enabled, showcase_max, showcase_random
+		           FROM "group" WHERE id = $1 FOR UPDATE) old
+		  WHERE g.id = $1
+		RETURNING old.showcase_enabled, old.showcase_max, old.showcase_random`,
+		[groupId, next.showcaseEnabled, next.showcaseMax, next.showcaseRandom]
+	);
+	const r = rows[0];
+	return r
+		? {
+				showcaseEnabled: r.showcase_enabled,
+				showcaseMax: r.showcase_max,
+				showcaseRandom: r.showcase_random
+			}
+		: null;
 }
 
 // A subject is a group admin if it is a global superadmin (ADMIN_SUBJECTS) or

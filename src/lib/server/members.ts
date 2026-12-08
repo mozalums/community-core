@@ -87,8 +87,11 @@ export type PublicMember = {
 
 // Members who opted in to appearing on public pages (the publicProfile-role
 // checkbox in data, read back as TRUE). Name + the photo's URL id, joined
-// here so the showcase renders in one round trip. Ordered by name for a stable
-// homepage showcase.
+// here so the showcase renders in one round trip. The group's showcase
+// settings pick the order and the limit: by name for a stable showcase, or
+// random() so that with a limit the selection itself is random, not a shuffle
+// of the first `max` by name. Both are applied in SQL, so no row past the
+// limit reaches this process or ensureAvatarRows.
 //
 // Neither the address nor a hash of it leaves this function. Every caller
 // renders a page a guest can reach, and the opt-in they are relying on says
@@ -105,7 +108,16 @@ export type PublicMember = {
 // only address-free way to name their image in a URL. It inserts nothing after
 // the first sighting of each address, so a guest reloading the page performs one
 // no-op statement rather than a write per load.
-export async function listPublicMembers(groupId: string): Promise<PublicMember[]> {
+export type ShowcaseQuery = { max: number | null; random: boolean };
+
+const OPTED_IN_WHERE = `m.group_id = $1 AND m.status = 'active'
+		    AND lower(btrim(coalesce(m.data->>$2, ''))) IN ${CHECKED_SQL}`;
+const BY_NAME = `lower(m.name) NULLS LAST, lower(m.email)`;
+
+export async function listPublicMembers(
+	groupId: string,
+	{ max, random }: ShowcaseQuery
+): Promise<PublicMember[]> {
 	// A skin with no opt-in field has nobody who opted in.
 	const optIn = optionalFieldByRole('publicProfile');
 	if (!optIn) return [];
@@ -118,10 +130,11 @@ export async function listPublicMembers(groupId: string): Promise<PublicMember[]
 		`SELECT m.id, m.name, m.email, a.public_id
 		   FROM member m
 		   LEFT JOIN member_avatar a ON a.email = m.email
-		  WHERE m.group_id = $1 AND m.status = 'active'
-		    AND lower(btrim(coalesce(m.data->>$2, ''))) IN ${CHECKED_SQL}
-		  ORDER BY lower(m.name) NULLS LAST, lower(m.email)`,
-		[groupId, optIn.key]
+		  WHERE ${OPTED_IN_WHERE}
+		  ORDER BY ${random ? 'random()' : BY_NAME}
+		  LIMIT $3`,
+		// LIMIT NULL is no limit.
+		[groupId, optIn.key, max]
 	);
 
 	// Only addresses with no row at all. After the first load this list is empty
@@ -141,6 +154,18 @@ export async function listPublicMembers(groupId: string): Promise<PublicMember[]
 		name: r.name ?? '',
 		avatarId: r.public_id ?? created.get(emailMd5(r.email)) ?? null
 	}));
+}
+
+// How many members listPublicMembers could show with no limit, for the admin
+// choosing one.
+export async function countPublicMembers(groupId: string): Promise<number> {
+	const optIn = optionalFieldByRole('publicProfile');
+	if (!optIn) return 0;
+	const { rows } = await query<{ n: number }>(
+		`SELECT count(*)::int AS n FROM member m WHERE ${OPTED_IN_WHERE}`,
+		[groupId, optIn.key]
+	);
+	return rows[0]?.n ?? 0;
 }
 
 // Resolve the signed-in identity to an active member of this group. Matches

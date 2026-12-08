@@ -32,7 +32,16 @@ mock.module('$lib/server/postgres', {
 		}
 	}
 });
-const GROUP = { id: '', slug: 'f11-usernames', name: 'F11', landingMd: null, status: 'active' };
+const GROUP = {
+	id: '',
+	slug: 'f11-usernames',
+	name: 'F11',
+	landingMd: null,
+	status: 'active',
+	showcaseEnabled: true,
+	showcaseMax: null,
+	showcaseRandom: false
+};
 let failCleanup = false;
 const ADMIN = {
 	id: 'u-admin',

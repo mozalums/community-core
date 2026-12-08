@@ -54,6 +54,7 @@ const writes = {
 	approveRequest: mock.fn(async () => ({ email: 'outsider@example.com', memberId: 'm-1' })),
 	denyRequest: mock.fn(async () => ({ email: 'outsider@example.com' })),
 	updateLandingMd: mock.fn(async () => {}),
+	updateShowcaseSettings: mock.fn(async () => null),
 	grantGroupAdmin: mock.fn(async () => true),
 	revokeGroupAdmin: mock.fn(async () => ({ subject: 'email:outsider@example.com', email: null })),
 	deleteUserSessions: mock.fn(async () => 0),
@@ -87,6 +88,7 @@ mock.module('$lib/server/groups', {
 		getGroupBySlug: async () => GROUP,
 		resolveGroupAdmin: async () => admin,
 		updateLandingMd: writes.updateLandingMd,
+		updateShowcaseSettings: writes.updateShowcaseSettings,
 		listGroupAdmins: async () => [],
 		grantGroupAdmin: writes.grantGroupAdmin,
 		revokeGroupAdmin: writes.revokeGroupAdmin,
@@ -106,7 +108,8 @@ mock.module('$lib/server/members', {
 		getMemberById: async () => MEMBER,
 		// The admin overview's load reads it. Loads are not what these tests
 		// guard, but the module has to resolve for the actions to be importable.
-		countMembers: async () => 0
+		countMembers: async () => 0,
+		countPublicMembers: async () => 0
 	}
 });
 // Repo access configured for this group, so its Sync now action is reachable;

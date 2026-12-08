@@ -179,7 +179,16 @@ test(
 			const group = await getGroupBySlug('m15');
 			assert.equal(group?.id, groupId);
 			assert.equal(group?.landingMd, '# hi');
-			assert.deepEqual(Object.keys(group!).sort(), ['id', 'landingMd', 'name', 'slug', 'status']);
+			assert.deepEqual(Object.keys(group!).sort(), [
+				'id',
+				'landingMd',
+				'name',
+				'showcaseEnabled',
+				'showcaseMax',
+				'showcaseRandom',
+				'slug',
+				'status'
+			]);
 			assert.equal((await getGroupById(groupId))?.slug, 'm15');
 
 			const member = await getMemberById(groupId, memberId);

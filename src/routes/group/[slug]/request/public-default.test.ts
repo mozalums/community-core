@@ -100,7 +100,7 @@ async function registerAndApprove(body: Record<string, string>) {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	const approved = await approveRequest(GROUP as any, id, { actorSubject: 'email:admin@x' });
 	assert.ok(approved?.memberId, 'approval created no member');
-	return listPublicMembers(GROUP.id);
+	return listPublicMembers(GROUP.id, { max: null, random: false });
 }
 
 const member = () => db.members.find((m) => m.email === EMAIL);

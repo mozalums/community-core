@@ -46,6 +46,9 @@ const GROUP = {
 	slug: 'f04-pg',
 	name: 'F04',
 	landingMd: null,
+	showcaseEnabled: true,
+	showcaseMax: null,
+	showcaseRandom: false,
 	status: 'active'
 };
 const EMAIL = 'nomi@example.org';

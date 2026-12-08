@@ -1237,6 +1237,20 @@ export const MIGRATIONS: Migration[] = [
 		sql: /* sql */ `
 			ALTER TABLE repo_access_request ADD COLUMN IF NOT EXISTS github_login text;
 		`
+	},
+	{
+		// The defaults are the showcase as it was before these settings existed:
+		// shown, every opted-in member, by name.
+		version: 28,
+		name: 'group_showcase_settings',
+		sql: /* sql */ `
+			ALTER TABLE "group"
+				ADD COLUMN IF NOT EXISTS showcase_enabled boolean NOT NULL DEFAULT true,
+				ADD COLUMN IF NOT EXISTS showcase_max integer NULL
+					CONSTRAINT group_showcase_max_range
+					CHECK (showcase_max IS NULL OR showcase_max BETWEEN 1 AND 500),
+				ADD COLUMN IF NOT EXISTS showcase_random boolean NOT NULL DEFAULT false;
+		`
 	}
 ];
 

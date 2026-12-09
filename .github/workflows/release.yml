@@ -25,8 +25,11 @@ permissions:
 
 concurrency:
   # A queued release waits rather than canceling one halfway through its PRs.
+  # The default queue keeps one pending run and replaces it with the next, so
+  # an unrelated PR closing would evict the merge event that tags a release.
   group: release
   cancel-in-progress: false
+  queue: max
 
 # create-github-app-token is pinned to the commit of its v3.4.0 tag, because a
 # tag is a pointer its publisher can move.

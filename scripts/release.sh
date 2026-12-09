@@ -115,14 +115,23 @@ newest_tag() {
 	printf '%s' "$best"
 }
 
+# TAG_RE puts no bound on a component and forbids leading zeros, so the longer
+# digit string is the larger number and equal lengths compare as strings.
+# Shell arithmetic would wrap past 2^63 and misorder valid tags.
 newer() {
 	local -a a b
-	local i
+	local i x y LC_ALL=C
 	IFS=. read -ra a <<<"${1#v}"
 	IFS=. read -ra b <<<"${2#v}"
 	for i in 0 1 2; do
-		((10#${a[i]} > 10#${b[i]})) && return 0
-		((10#${a[i]} < 10#${b[i]})) && return 1
+		x=${a[i]} y=${b[i]}
+		if ((${#x} != ${#y})); then
+			((${#x} > ${#y}))
+			return
+		fi
+		[[ $x == "$y" ]] && continue
+		[[ $x > $y ]]
+		return
 	done
 	return 1
 }
@@ -262,6 +271,10 @@ cmd_tag() {
 cmd_pin() {
 	local tag=$1 sha
 	check_tag "$tag"
+	if no_sites; then
+		say 'no site is configured (SITE_REPOS is empty); no pin pull request opened'
+		return 0
+	fi
 	check_env
 	api GET "repos/$REPO/git/ref/tags/$tag" ||
 		fail "could not read tag $tag in $REPO" "check $tag exists; 'tag' creates it when the release PR merges"
@@ -278,12 +291,19 @@ cmd_pin() {
 pin_all() {
 	local tag=$1 sha=$2 site notes=''
 	local -a sites failed=()
-	read -rd '' -a sites <<<"${SITE_REPOS:-}"
-	if ((${#sites[@]} == 0)); then
+	if no_sites; then
 		say 'no site is configured (SITE_REPOS is empty); no pin pull request opened'
 		return 0
 	fi
-	api GET "repos/$REPO/releases/tags/$tag" && notes=$(field .html_url)
+	read -rd '' -a sites <<<"$SITE_REPOS"
+	# A tag without published notes is normal and falls back to the compare
+	# view; any other failure is an outage the operator has to see.
+	if api GET "repos/$REPO/releases/tags/$tag"; then
+		notes=$(field .html_url)
+	elif [[ $API_STATUS != 404 ]]; then
+		fail "could not read the release notes for $tag in $REPO; no pin pull request opened" \
+			"run 'scripts/release.sh pin $tag' with SITE_REPOS set once GitHub answers, as docs/releasing.md says"
+	fi
 	for site in "${sites[@]}"; do
 		(pin_site "$tag" "$sha" "$site" "$notes") || failed+=("$site")
 	done
@@ -292,6 +312,8 @@ pin_all() {
 		return 1
 	fi
 }
+
+no_sites() { [[ -z ${SITE_REPOS//[[:space:]]/} ]]; }
 
 # Runs in a subshell, so fail() ends this site and not the loop.
 pin_site() {

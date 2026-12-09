@@ -424,6 +424,7 @@ grep -q 'permissions:' <<<"$(sed '/^permissions:/d' "$WF")" &&
 	bad 'no job widens permissions' 'a job-level permissions: exists' || ok 'no job widens permissions'
 expect_out 'the workflow serializes runs' 'group: release'
 expect_out 'a queued release never cancels a running one' 'cancel-in-progress: false'
+expect_out 'later events never replace a pending release run' 'queue: max'
 pins=$(grep -E 'uses: actions/create-github-app-token@' "$WF")
 [[ -n $pins ]] && ! grep -qvE '@[0-9a-f]{40}$' <<<"$pins" && ok 'create-github-app-token is pinned to a commit sha' ||
 	bad 'create-github-app-token is pinned to a commit sha' "$pins"
@@ -449,7 +450,138 @@ expect_out 'releasing.md names SHIPYARD_APP_ID' 'SHIPYARD_APP_ID'
 expect_out 'releasing.md names SHIPYARD_APP_KEY' 'SHIPYARD_APP_KEY'
 expect_out 'releasing.md names SITE_REPOS' '`SITE_REPOS`'
 expect_out 'releasing.md keeps the manual fallback' '### Releasing by hand'
+# zsh, the shell most maintainers paste into, reads "$tag:s..." as its :s
+# substitution modifier, so the check would compare the tag with itself.
+expect_out 'releasing.md fallback compares the skin under zsh too' '"${tag}:skin/default/skin.yaml" "${tag}:src/lib/skin/released/$tag.yaml"'
 expect_out 'releasing.md says v0.1.1 through v0.1.14 shipped without a skin' '`v0.1.1` through `v0.1.14` shipped without that copy'
 expect_out 'releasing.md says the workflow restores it' 'first release cut through the release workflow is the first to carry it again'
+
+# --- regressions sent back by review ---------------------------------------
+# Committed as the review wrote them; the Python cases run from the repository
+# root, as they were reproduced.
+
+ROOT=$(cd -- "$(dirname -- "$RELEASE")/.." && pwd)
+
+# pyreg NAME: runs the Python on stdin from the repository root.
+pyreg() {
+	OUT=$(cd "$ROOT" && python3 - 2>&1)
+	RC=$?
+	expect_rc "$1" 0
+}
+
+pyreg 'R5 later events never evict a queued tag/pin run' <<'PY'
+from pathlib import Path
+import re
+
+text = Path(".github/workflows/release.yml").read_text()
+block = re.search(r"(?m)^concurrency:\n((?:[ \t].*\n|\n)*)", text).group(1)
+setting = re.search(r"(?m)^\s+queue:\s*(\w+)", block)
+queue = setting.group(1) if setting else "single"
+pending = []
+for event in ["merged-release-pr", "closed-unrelated-pr"]:
+    if queue == "single":
+        pending.clear()
+    pending.append(event)
+print(f"queue={queue}; pending={pending}")
+assert "merged-release-pr" in pending, "R5: queued tag/pin run was canceled"
+PY
+
+pyreg 'R7 the manual fallback never pushes a tag that failed its skin check' <<'PY'
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+text = Path("docs/releasing.md").read_text().split("### Releasing by hand", 1)[1]
+commands = re.findall(r"```bash\n(.*?)\n```", text, re.S)[1]
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    stub = root / "git"
+    stub.write_text('''#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GIT_CALLS"
+if [[ $1 == diff ]]; then
+    echo 'skin copy differs' >&2
+    exit 1
+fi
+''')
+    stub.chmod(0o755)
+    log = root / "calls"
+    env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+               GIT_CALLS=str(log), tag="v0.2.0")
+    result = subprocess.run(["bash", "-c", commands], env=env,
+                            capture_output=True, text=True)
+    calls = log.read_text()
+    print(f"exit={result.returncode}\n{result.stderr}{calls}")
+    assert not any(line.startswith("push ") for line in calls.splitlines()), \
+        "R7: manual fallback pushed the tag after the skin check failed"
+PY
+
+reset
+tag_ref_fixture
+fx GET "repos/$R/releases/tags/$TAG" '{"message":"Server Error"}' 500
+site_fixtures core-owner/site-a "https://github.com/$R.git" "$OLD_PIN"
+SITE_REPOS=core-owner/site-a run pin "$TAG"
+expect_rc 'R1 release lookup failure exits nonzero' 1
+expect_out 'R1 release lookup failure preserves the GitHub message' 'Server Error'
+expect_out 'R1 release lookup failure gives a next step' 'next:'
+
+reset
+SITE_REPOS='' run pin "$TAG"
+expect_rc 'R4 empty SITE_REPOS needs neither an existing tag nor API success' 0
+expect_out 'R4 empty SITE_REPOS explains the no-op' 'no site is configured'
+expect_no_calls 'R4 empty SITE_REPOS makes no GitHub calls'
+
+reset
+TOKEN='' SITE_REPOS='' run pin "$TAG"
+expect_rc 'R4 empty SITE_REPOS requires no token' 0
+
+reset
+prepare_fixtures
+fx GET "repos/$R/git/matching-refs/tags/v" '[{"ref":"refs/tags/v18446744073709551616.0.0"}]'
+run prepare "$TAG"
+expect_rc 'R2 semver refuses a release below a large major version' 1
+expect_no_writes 'R2 semver refusal makes no writes'
+
+# The rest of the comparator's matrix: a longer component wins whatever its
+# digits, equal lengths compare digit by digit, and an equal version is refused.
+for newest in v0.1.150 v0.9.0 v0.1.15 v1.0.0 v18446744073709551616.0.0; do
+	reset
+	prepare_fixtures
+	fx GET "repos/$R/git/matching-refs/tags/v" "[{\"ref\":\"refs/tags/$newest\"}]"
+	run prepare "$TAG"
+	expect_rc "semver refuses $TAG after $newest" 1
+	expect_no_writes "semver refusal after $newest makes no writes"
+done
+for newest in v0.1.9 v0.0.99999999999999999999 v0.1.14; do
+	reset
+	prepare_fixtures
+	fx GET "repos/$R/git/matching-refs/tags/v" "[{\"ref\":\"refs/tags/$newest\"}]"
+	run prepare "$TAG"
+	expect_rc "semver accepts $TAG after $newest" 0
+done
+
+reset
+TOKEN='' SITE_REPOS=$' \t\n ' run pin "$TAG"
+expect_rc 'whitespace-only SITE_REPOS is no site' 0
+expect_no_calls 'whitespace-only SITE_REPOS makes no GitHub calls'
+
+reset
+TOKEN='' SITE_REPOS='' run pin 'v1.02.0'
+expect_rc 'pin with no sites still validates the tag first' 2
+
+reset
+TOKEN='' SITE_REPOS='' run tag 7
+expect_rc 'tag with no sites still needs the App token' 1
+expect_out 'tag names the missing secrets' 'SHIPYARD_APP_ID and SHIPYARD_APP_KEY'
+expect_no_calls 'tag without a token makes no GitHub calls'
+
+reset
+tag_ref_fixture
+site_fixtures core-owner/site-a "https://github.com/$R.git" "$OLD_PIN"
+SITE_REPOS=core-owner/site-a run pin "$TAG"
+expect_rc 'release notes absent (404) still pins' 0
+expect_body 'release notes absent links the compare view' "POST repos/core-owner/site-a/pulls" \
+	".body | contains(\"compare/$OLD_PIN...$TAG\")"
 
 exit $fail

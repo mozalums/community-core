@@ -81,14 +81,19 @@ git push origin "release/$tag"
 gh pr create --base main --title "release $tag" --body "Releases $tag."
 ```
 
-The copy and the tag go on the same commit. It lands through that pull request, because `main`'s rulesets accept no direct push, and the tag goes on the commit that reached `main`. Once it merges, tag the merge commit and check the copy before pushing the tag; a tag that fails the check is deleted locally, never pushed:
+The copy and the tag go on the same commit. It lands through that pull request, because `main`'s rulesets accept no direct push, and the tag goes on the commit that reached `main`. Once it merges, tag the merge commit and check the copy before pushing the tag.
+The commands run as one statement, so a failed pull, a tag that already exists locally, or a copy that differs stops it before `git push`; a tag that fails the check is deleted locally, never pushed:
 
 ```bash
-git switch main && git pull
-git tag --annotate "$tag" --message "$tag"
-git diff --exit-code "$tag:skin/default/skin.yaml" "$tag:src/lib/skin/released/$tag.yaml"
-git push origin "$tag"
+git switch main && git pull && git tag --annotate "$tag" --message "$tag" &&
+  if git diff --exit-code "${tag}:skin/default/skin.yaml" "${tag}:src/lib/skin/released/$tag.yaml"; then
+    git push origin "$tag"
+  else
+    git tag --delete "$tag" && echo "$tag: the skin copy differs; tag deleted locally, not pushed" >&2 && false
+  fi
 ```
+
+When it stops, fix the cause (for the copy, through a pull request into `main`) and run the commands again; the tag never left your machine.
 
 `v0.1.0` is the exception to the order above: core's repository starts from a single commit of an exported tree, and that commit is the one tagged. Its `src/lib/skin/released/v0.1.0.yaml` is therefore committed before the export, and the tag goes on the one commit after creation.
 

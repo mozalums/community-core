@@ -27,6 +27,9 @@ readonly SKIN=skin/default/skin.yaml
 readonly RELEASED=src/lib/skin/released
 SERVER=${GITHUB_SERVER_URL:-https://github.com}
 SERVER=${SERVER%/}
+# Omitted and empty both mean no site; reading it once here keeps every later
+# expansion safe under nounset.
+SITE_REPOS=${SITE_REPOS-}
 
 say() { printf 'release: %s\n' "$*"; }
 

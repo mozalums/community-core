@@ -10,6 +10,7 @@
 # reaches the network.
 
 set -uo pipefail
+unset SITE_REPOS
 
 RELEASE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/release.sh
 T=$(mktemp -d)
@@ -73,10 +74,13 @@ fx() {
 }
 
 # run ARGS...: runs release.sh with the stub, leaving OUT (stdout and stderr)
-# and RC. SITE_REPOS comes from the caller's environment.
+# and RC. SITE_REPOS comes from the caller's environment and stays absent in
+# the child when the caller never set it, so omission is tested as omission.
 run() {
-	OUT=$(PATH="$T/bin:$PATH" GH_CALLS=$T/calls GH_FIXTURES=$T/fx GH_TOKEN=${TOKEN-test-token} \
-		GITHUB_REPOSITORY=$R GITHUB_SERVER_URL=https://github.com SITE_REPOS=${SITE_REPOS-} \
+	local -a site=(-u SITE_REPOS)
+	[[ -z ${SITE_REPOS+set} ]] || site=("SITE_REPOS=$SITE_REPOS")
+	OUT=$(env "${site[@]}" PATH="$T/bin:$PATH" GH_CALLS=$T/calls GH_FIXTURES=$T/fx GH_TOKEN=${TOKEN-test-token} \
+		GITHUB_REPOSITORY=$R GITHUB_SERVER_URL=https://github.com \
 		bash "$RELEASE" "$@" 2>&1)
 	RC=$?
 }
@@ -584,4 +588,41 @@ expect_rc 'release notes absent (404) still pins' 0
 expect_body 'release notes absent links the compare view' "POST repos/core-owner/site-a/pulls" \
 	".body | contains(\"compare/$OLD_PIN...$TAG\")"
 
+
+# --- R4: SITE_REPOS truly omitted ------------------------------------------
+
+reset
+OUT=$(env -u SITE_REPOS -u GH_TOKEN -u GITHUB_REPOSITORY \
+    PATH="$T/bin:$PATH" GH_CALLS="$T/calls" GH_FIXTURES="$T/fx" \
+    bash "$RELEASE" pin "$TAG" 2>&1)
+RC=$?
+expect_rc 'R4 truly unset SITE_REPOS exits zero without credentials' 0
+expect_out 'R4 truly unset SITE_REPOS explains the no-op' 'no site is configured'
+expect_no_calls 'R4 truly unset SITE_REPOS makes no GitHub calls'
+
+reset
+merged_pr 20 "release/$TAG"
+fx GET "repos/$R/contents/skin/default/skin.yaml?ref=$MERGE" "{\"type\":\"file\",\"sha\":\"$SKIN_BLOB\"}"
+fx GET "repos/$R/contents/src/lib/skin/released/$TAG.yaml?ref=$MERGE" "{\"type\":\"file\",\"sha\":\"$SKIN_BLOB\"}"
+fx POST "repos/$R/git/tags" "{\"sha\":\"$TAG_OBJ\"}"
+fx POST "repos/$R/git/refs" "{\"ref\":\"refs/tags/$TAG\"}"
+OUT=$(env -u SITE_REPOS PATH="$T/bin:$PATH" GH_CALLS="$T/calls" GH_FIXTURES="$T/fx" \
+    GH_TOKEN=test-token GITHUB_REPOSITORY="$R" GITHUB_SERVER_URL=https://github.com \
+    bash "$RELEASE" tag 20 2>&1)
+RC=$?
+expect_rc 'R4 tag completes with SITE_REPOS truly unset' 0
+expect_out 'R4 tag reports no configured sites after tagging' 'no site is configured'
+expect_body 'R4 tag still creates its annotated tag ref' "POST repos/$R/git/refs" \
+    ".ref == \"refs/tags/$TAG\" and .sha == \"$TAG_OBJ\""
+
+# Through the shared helper: an omitted variable must reach the child omitted.
+reset
+merged_pr 20 "release/$TAG"
+fx GET "repos/$R/contents/skin/default/skin.yaml?ref=$MERGE" "{\"type\":\"file\",\"sha\":\"$SKIN_BLOB\"}"
+fx GET "repos/$R/contents/src/lib/skin/released/$TAG.yaml?ref=$MERGE" "{\"type\":\"file\",\"sha\":\"$SKIN_BLOB\"}"
+fx POST "repos/$R/git/tags" "{\"sha\":\"$TAG_OBJ\"}"
+fx POST "repos/$R/git/refs" "{\"ref\":\"refs/tags/$TAG\"}"
+run tag 20
+expect_rc 'tag via run() with SITE_REPOS omitted exits 0' 0
+expect_out 'tag via run() with SITE_REPOS omitted says no site' 'no site is configured'
 exit $fail

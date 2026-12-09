@@ -40,6 +40,7 @@ jobs:
         with:
           fetch-depth: 0
       - run: bash scripts/ci-scope.test.sh
+      - run: bash scripts/release.test.sh
       - id: scope
         env:
           EVENT: ${{ github.event_name }}

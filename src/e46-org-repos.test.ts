@@ -606,7 +606,7 @@ test('E46 R4: docs/releasing.md gives the tag form, never moves a tag, snapshots
 	assert.match(doc, /The copy and the tag go on the same commit\./);
 	assert.match(
 		doc,
-		/git diff --exit-code "\$tag:skin\/default\/skin\.yaml" "\$tag:src\/lib\/skin\/released\/\$tag\.yaml"/
+		/git diff --exit-code "\$\{tag\}:skin\/default\/skin\.yaml" "\$\{tag\}:src\/lib\/skin\/released\/\$tag\.yaml"/
 	);
 	assert.match(doc, /## Moving a site's pin[\s\S]*git checkout v0\.2\.0[\s\S]*git add core/);
 	assert.match(doc, /\[Upgrading\]\(upgrading\.md\) says what a version number promises/);

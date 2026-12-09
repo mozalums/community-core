@@ -1,0 +1,85 @@
+# A release is one dispatch: scripts/release.sh opens the release PR, tags its
+# merge and opens each site's pin PR. docs/releasing.md is the procedure, and
+# the manual fallback for when the App is unavailable.
+#
+# Every write uses the shipyard App's token, so a maintainer approves the PRs it
+# opens like anyone else's. The site list is the SITE_REPOS repository
+# variable, because core names no site in a tracked file.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, v{major}.{minor}.{patch}
+        required: true
+        type: string
+  # `branches` filters a PR's base, not its head, so the job's `if` matches
+  # the release branch, and the script checks it again.
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A queued release waits rather than canceling one halfway through its PRs.
+  # The default queue keeps one pending run and replaces it with the next, so
+  # an unrelated PR closing would evict the merge event that tags a release.
+  group: release
+  cancel-in-progress: false
+  queue: max
+
+# create-github-app-token is pinned to the commit of its v3.4.0 tag, because a
+# tag is a pointer its publisher can move.
+
+jobs:
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      HAS_APP_ID: ${{ secrets.SHIPYARD_APP_ID != '' }}
+      HAS_APP_KEY: ${{ secrets.SHIPYARD_APP_KEY != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # Without both secrets the token step is skipped, so the script fails
+      # the job naming them rather than the action failing on an empty key.
+      - id: app
+        if: env.HAS_APP_ID == 'true' && env.HAS_APP_KEY == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ secrets.SHIPYARD_APP_ID }}
+          private-key: ${{ secrets.SHIPYARD_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: write
+          permission-pull-requests: write
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ inputs.tag }}
+        run: bash scripts/release.sh prepare "$TAG"
+
+  tag:
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.merged &&
+      startsWith(github.event.pull_request.head.ref, 'release/v')
+    runs-on: ubuntu-latest
+    env:
+      HAS_APP_ID: ${{ secrets.SHIPYARD_APP_ID != '' }}
+      HAS_APP_KEY: ${{ secrets.SHIPYARD_APP_KEY != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: app
+        if: env.HAS_APP_ID == 'true' && env.HAS_APP_KEY == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ secrets.SHIPYARD_APP_ID }}
+          private-key: ${{ secrets.SHIPYARD_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: write
+          permission-pull-requests: write
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SITE_REPOS: ${{ vars.SITE_REPOS }}
+        run: bash scripts/release.sh tag "$PR"

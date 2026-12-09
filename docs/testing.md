@@ -16,6 +16,7 @@ Every job is defined in `.github/workflows/ci.yml`.
 
 A push to `main` runs every job whatever it changed, so a path filter that misses a file lets one PR through and never `main`.
 `scripts/ci-scope.sh` decides which path-scoped jobs a PR needs, and `scripts/ci-scope.test.sh` checks that decision before the `changes` job uses it.
+The `changes` job also runs `scripts/release.test.sh`, which drives the release script against a stub `gh` and fails on any call it would make that [releasing](releasing.md) does not describe.
 When the script cannot compute a diff it runs every job.
 
 ## The test job

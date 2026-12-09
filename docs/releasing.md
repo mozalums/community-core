@@ -14,30 +14,92 @@ Pick the number from what the release changes, using the [release kinds](upgradi
 
 The commit a tag names carries a copy of the default skin as that release ships it, at `src/lib/skin/released/{tag}.yaml`. The gate loads every file there against the current schema, so the next release is tested against this one's skin, and a change that would break a site still on this release fails by name (`src/lib/skin/released/README.md`).
 
-From a clean `main` whose CI passed:
+`v0.1.1` through `v0.1.14` shipped without that copy.
+It was a manual step and it was skipped, so `src/lib/skin/released/` holds only `v0.1.0.yaml` and no release since has been tested against the previous release's skin.
+The first release cut through the release workflow is the first to carry it again.
+
+### The release workflow
+
+`.github/workflows/release.yml` runs the procedure, and `scripts/release.sh` holds its logic.
+Every write it makes is the shipyard App's, so a maintainer approves its pull requests like anyone else's and nothing needs `--admin`.
+It never pushes to `main`, never merges a pull request, and never moves or deletes a tag.
+
+From a `main` whose CI passed:
+
+1. Dispatch the workflow with the tag:
+
+   ```bash
+   gh workflow run release.yml -f tag=v0.2.0
+   ```
+
+   It refuses a tag that already exists or is not above the newest release by version order.
+   Otherwise it opens the pull request `release v0.2.0` from `release/v0.2.0`, whose one commit adds `src/lib/skin/released/v0.2.0.yaml` holding the bytes of `skin/default/skin.yaml` at `main`'s head.
+   Dispatching again while that pull request is open reports it and writes nothing.
+
+2. Approve and merge the release pull request.
+   The merge runs the workflow again: it refuses unless the merge commit's copy matches `skin/default/skin.yaml` and the tag is new, then creates the annotated tag on the merge commit.
+3. The same run opens the pull request `core v0.2.0` in each site repository named in `SITE_REPOS`, from a branch `core-v0.2.0` whose one commit moves only the `core` submodule to the tag.
+   It refuses a site whose `.gitmodules` points `core` at any other repository, and skips a site already on the tag or with `core-v0.2.0` already open.
+   A site that fails does not stop the others; the run fails and names each one.
+4. Write the release notes on GitHub from the tag.
+   A major release's notes list every break and what replaces it.
+5. In each site repository, read [upgrading](upgrading.md) for every release between the old pin and the new one, then approve and merge the pin pull request.
+   The merge deploys dev.
+6. Promote each site as [Promoting to production](#promoting-to-production) says.
+
+A site that failed in step 3 gets its pin once the cause is fixed, with a token that can write to it:
+
+```bash
+GH_TOKEN=<token> GITHUB_REPOSITORY=<org>/core SITE_REPOS=<org>/<site> scripts/release.sh pin v0.2.0
+```
+
+Re-running the workflow run does not help there: the tag now exists, and the run refuses to tag it again.
+
+### Setting up the workflow
+
+The workflow needs three things on this repository, and none of them is a tracked file, so core names no site.
+
+- **The shipyard App**, which `shipyard` also uses.
+  It needs Contents: write and Pull requests: write, and is installed on this repository and each site repository, on those only.
+  Each repository's rulesets must let it create `release/v*` and `core-v*` branches and `v*` tags; it needs no bypass for `main`.
+- **The secrets `SHIPYARD_APP_ID` and `SHIPYARD_APP_KEY`**: the App's numeric ID and a private key it issued.
+  A run with either missing fails naming both.
+- **The repository variable `SITE_REPOS`**: each site repository as `owner/name`, separated by spaces.
+  Empty or unset, a release is tagged and no pin pull request is opened.
+
+### Releasing by hand
+
+When the App is unavailable, the same procedure runs by hand. From a clean `main` whose CI passed:
 
 ```bash
 tag=v0.2.0
+git switch --create "release/$tag"
 cp skin/default/skin.yaml "src/lib/skin/released/$tag.yaml"
 git add "src/lib/skin/released/$tag.yaml"
 git commit --message "release $tag"
-git tag --annotate "$tag" --message "$tag"
-git push origin main "$tag"
+git push origin "release/$tag"
+gh pr create --base main --title "release $tag" --body "Releases $tag."
 ```
 
-The copy and the tag go on the same commit. It lands through a pull request from a release branch, because `main`'s rulesets accept no direct push, and the tag goes on the commit that reached `main`. Check the result before announcing it:
+The copy and the tag go on the same commit. It lands through that pull request, because `main`'s rulesets accept no direct push, and the tag goes on the commit that reached `main`. Once it merges, tag the merge commit and check the copy before pushing the tag.
+The commands run as one statement, so a failed pull, a tag that already exists locally, or a copy that differs stops it before `git push`; a tag that fails the check is deleted locally, never pushed:
 
 ```bash
-git diff --exit-code "$tag:skin/default/skin.yaml" "$tag:src/lib/skin/released/$tag.yaml"
+git switch main && git pull && git tag --annotate "$tag" --message "$tag" &&
+  if git diff --exit-code "${tag}:skin/default/skin.yaml" "${tag}:src/lib/skin/released/$tag.yaml"; then
+    git push origin "$tag"
+  else
+    git tag --delete "$tag" && echo "$tag: the skin copy differs; tag deleted locally, not pushed" >&2 && false
+  fi
 ```
 
-Then write the release notes on GitHub from the tag. A major release's notes list every break and what replaces it.
+When it stops, fix the cause (for the copy, through a pull request into `main`) and run the commands again; the tag never left your machine.
 
 `v0.1.0` is the exception to the order above: core's repository starts from a single commit of an exported tree, and that commit is the one tagged. Its `src/lib/skin/released/v0.1.0.yaml` is therefore committed before the export, and the tag goes on the one commit after creation.
 
 ## Moving a site's pin
 
-A site's repository holds core as a submodule at `core`, always on a release tag. Moving to a newer release is a commit in that repository, reviewed like any other:
+A site's repository holds core as a submodule at `core`, always on a release tag. Moving to a newer release is a commit in that repository, reviewed like any other. The release workflow opens it; by hand, it is:
 
 ```bash
 cd core && git fetch --tags && git checkout v0.2.0 && cd ..

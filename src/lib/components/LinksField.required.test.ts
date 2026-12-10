@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { createServer } from 'vite';
+import { startViteServer } from '$lib/server/vite-test-server';
 const { launchChromium } = await import(`${process.cwd()}/scripts/chromium.ts`);
 import type { SkinField } from '$lib/skin/schema';
 import { fieldSchemaWith } from '$lib/server/field-schema-fake';
@@ -38,12 +38,15 @@ for (const c of [
 	{ type: 'links', required: true, expectedValid: false }
 ] satisfies FieldCase[]) {
 	test(`the edit form honors required=${c.required} on an empty ${c.type} field`, async () => {
-		const server = await createServer({
+		const server = await startViteServer({
 			server: { middlewareMode: true, watch: null, hmr: false },
 			appType: 'custom',
 			logLevel: 'silent'
 		});
-		const browser = await launchChromium();
+		const browser = await launchChromium().catch(async (err: unknown) => {
+			await server.close();
+			throw err;
+		});
 		try {
 			const { default: Page } = await server.ssrLoadModule(
 				'/src/routes/group/[slug]/members/[id]/edit/+page.svelte'
@@ -107,8 +110,7 @@ for (const c of [
 			console.log(JSON.stringify({ c, result }));
 			assert.equal(result.valid, c.expectedValid, JSON.stringify(result));
 		} finally {
-			await browser.close();
-			await server.close();
+			await browser.close().finally(() => server.close());
 		}
 	});
 }

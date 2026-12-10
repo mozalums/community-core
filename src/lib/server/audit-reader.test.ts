@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { createServer } from 'vite';
+import { startViteServer } from '$lib/server/vite-test-server';
 
 type RenderResult = { body: string; head: string };
-const server = await createServer({ server: { middlewareMode: true, watch: null, hmr: false }, appType: 'custom' });
+const server = await startViteServer({ server: { middlewareMode: true, watch: null, hmr: false }, appType: 'custom' });
 after(() => server.close());
 const { default: AuditPage } = await server.ssrLoadModule('/src/routes/group/[slug]/admin/audit/+page.svelte');
 const { render } = await server.ssrLoadModule('svelte/server') as {

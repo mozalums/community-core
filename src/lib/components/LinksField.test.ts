@@ -170,8 +170,8 @@ test('remove drops the row and its site returns to the other pickers', async () 
 });
 
 test('without JavaScript every row is a native select, and one blank row adds a link', async () => {
-	const { createServer } = await import('vite');
-	const vite = await createServer({
+	const { startViteServer } = await import('$lib/server/vite-test-server');
+	const vite = await startViteServer({
 		server: { middlewareMode: true, watch: null, hmr: false },
 		appType: 'custom',
 		logLevel: 'silent'

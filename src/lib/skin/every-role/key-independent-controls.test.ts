@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock, test } from 'node:test';
-import { createServer } from 'vite';
+import { startViteServer } from '$lib/server/vite-test-server';
 import {
 	HISTORICAL_CONTROL_KEYS,
 	HISTORICAL_KEY_FIELDS,
@@ -41,7 +41,7 @@ const store = <T>(value: T) => ({
 });
 
 async function renderEditor(form: unknown = null): Promise<string> {
-	const server = await createServer({
+	const server = await startViteServer({
 		server: { middlewareMode: true, watch: null, hmr: false },
 		appType: 'custom'
 	});

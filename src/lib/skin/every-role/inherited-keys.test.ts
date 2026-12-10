@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { createServer } from 'vite';
+import { startViteServer } from '$lib/server/vite-test-server';
 import { INHERITED_KEY_FIELDS, fieldSchemaWith } from '$lib/server/field-schema-fake';
 
 const KEYS = INHERITED_KEY_FIELDS.map((f) => f.key);
@@ -146,7 +146,7 @@ const store = <T>(value: T) => ({
 });
 
 test('the editor renders an empty member, and a refused save, with every inherited key as a control', async () => {
-	const server = await createServer({
+	const server = await startViteServer({
 		server: { middlewareMode: true, watch: null, hmr: false },
 		appType: 'custom'
 	});

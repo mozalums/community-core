@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { createServer } from 'vite';
+import { startViteServer } from '../src/lib/server/vite-test-server.ts';
 
 type RenderResult = { body: string; head: string };
 test('R9: the reader exposes a retained newline change in short landing text', async () => {
-  const server = await createServer({ server: { middlewareMode: true, watch: null, hmr: false }, appType: 'custom' });
   const dir = mkdtempSync(join(tmpdir(), 'f2-reader-whitespace-'));
+  const server = await startViteServer({ server: { middlewareMode: true, watch: null, hmr: false }, appType: 'custom' });
   try {
     const { default: Page } = await server.ssrLoadModule('/src/routes/group/[slug]/admin/audit/+page.svelte');
     const { render } = await server.ssrLoadModule('svelte/server') as {

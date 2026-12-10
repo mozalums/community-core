@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test, mock } from 'node:test';
 const file = (p) => pathToFileURL(resolve(p)).href;
-const require = createRequire(resolve('package.json'));
-const { createServer } = await import(pathToFileURL(require.resolve('vite')).href);
+const { startViteServer } = await import(file('src/lib/server/vite-test-server.ts'));
 const { currentSkin } = await import(file('src/lib/skin/load.ts'));
 const { fieldSchemaWith } = await import(file('src/lib/server/field-schema-fake.ts'));
 assert.equal(currentSkin().skin.id, 'default');
@@ -26,7 +24,7 @@ test('R6: an accepted field key remains data through editor rendering, parsing a
     email: 'nomi@example.org', ident_subject: 'email:nomi@example.org',
     data: { toString: 'Nomi Vance' }, privateData: {}
   };
-  const server = await createServer({ server: { middlewareMode: true, watch: null, hmr: false }, appType: 'custom' });
+  const server = await startViteServer({ server: { middlewareMode: true, watch: null, hmr: false }, appType: 'custom' });
   try {
     const { default: Page } = await server.ssrLoadModule('/src/routes/group/[slug]/members/[id]/edit/+page.svelte');
     const { render } = await server.ssrLoadModule('svelte/server');

@@ -19,12 +19,28 @@ export const VITE_TEST_CACHE_PREFIX = 'vite-test-cache-';
 export type TestViteOptions = Omit<InlineConfig, 'cacheDir'>;
 
 const live = new Set<string>();
-// A test canceled by timeout never reaches its `finally`, and a closed server
-// can still be written to (see optimizerSettled); every directory goes again
-// when the process does.
-process.once('exit', () => {
-	for (const dir of live) rmSync(dir, { recursive: true, force: true });
-});
+function removeLive() {
+	for (const dir of live) {
+		try {
+			rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+		} catch {
+			// Nothing to report to: the process is already exiting.
+		}
+	}
+}
+// A closed server can still be written to (see optimizerSettled), so every
+// directory goes again when the process exits. A test canceled by timeout
+// never reaches its `finally`: the runner ends the file with SIGTERM, which
+// skips 'exit' listeners. The signal handler removes the caches and re-raises
+// the same signal so the runner still sees the file killed, not passing.
+process.once('exit', removeLive);
+const TERMINATING = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+function onTerminate(signal: NodeJS.Signals) {
+	for (const s of TERMINATING) process.off(s, onTerminate);
+	removeLive();
+	if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+}
+for (const s of TERMINATING) process.on(s, onTerminate);
 
 // Vite 7.3's close does not stop the optimizer from writing. A dependency scan
 // still running starts its esbuild run after close has looked for one to

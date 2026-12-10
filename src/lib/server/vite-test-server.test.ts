@@ -55,51 +55,98 @@ const memberName = (node: ts.Node | undefined): string | undefined => {
 	return node && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) ? node.text : undefined;
 };
 
-/** Lines (1-based) where `source` reaches Vite's `createServer` other than through the helper. */
+/**
+ * Lines (1-based) where `source` reaches Vite's `createServer` other than through the helper.
+ *
+ * Origin is tracked per binding, not per name: TypeScript's binder resolves each identifier to
+ * its declaration, so hoisted imports, `var` and function hoisting, and a block-local binding that
+ * shadows a Vite namespace all follow JavaScript's own scoping. The origin set is grown to a
+ * fixpoint before any use is judged, so a use above the binding's assignment is still seen.
+ */
 function viteCreateServerLines(file: string, source: string): number[] {
 	const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-	const namespaces = new Set<string>();
-	const hits: number[] = [];
+	const host = ts.createCompilerHost({});
+	host.getSourceFile = () => sf;
+	const checker = ts
+		.createProgram([file], { noLib: true, noResolve: true, allowJs: true, types: [] }, host)
+		.getTypeChecker();
+	const origins = new Set<ts.Symbol>();
+	const mark = (name: ts.Node | undefined) => {
+		const symbol = name && checker.getSymbolAtLocation(name);
+		if (symbol) origins.add(symbol);
+	};
 	const isNamespace = (node: ts.Node | undefined): boolean => {
 		const inner = unwrap(node);
-		return (
-			!!inner && ((ts.isIdentifier(inner) && namespaces.has(inner.text)) || dynamicVite(inner))
-		);
+		if (!inner) return false;
+		if (ts.isIdentifier(inner)) {
+			const symbol = checker.getSymbolAtLocation(inner);
+			return !!symbol && origins.has(symbol);
+		}
+		return dynamicVite(inner);
 	};
+	const hits: number[] = [];
 	const hit = (node: ts.Node) =>
 		hits.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
-	const visit = (node: ts.Node) => {
+
+	// A destructuring target reached from a Vite namespace: `createServer` is a use, and a rest
+	// element (`...rest`) carries the namespace's origin to its own binding.
+	const pattern = (node: ts.Node, judge: boolean) => {
+		if (ts.isObjectBindingPattern(node))
+			for (const el of node.elements) {
+				if (el.dotDotDotToken) mark(el.name);
+				else if (judge && memberName(el.propertyName ?? el.name) === 'createServer') hit(el);
+			}
+		else if (ts.isObjectLiteralExpression(node))
+			for (const el of node.properties) {
+				if (ts.isSpreadAssignment(el)) mark(unwrap(el.expression));
+				else if (
+					judge &&
+					(ts.isShorthandPropertyAssignment(el) || ts.isPropertyAssignment(el)) &&
+					memberName(el.name) === 'createServer'
+				)
+					hit(el);
+			}
+	};
+
+	const visit = (node: ts.Node, judge: boolean) => {
 		if (ts.isImportDeclaration(node) && isVite(node.moduleSpecifier)) {
-			const bindings = node.importClause?.namedBindings;
-			if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
-			if (node.importClause?.name) namespaces.add(node.importClause.name.text);
-			if (bindings && ts.isNamedImports(bindings))
+			const clause = node.importClause;
+			const bindings = clause?.namedBindings;
+			if (bindings && ts.isNamespaceImport(bindings)) mark(bindings.name);
+			if (clause?.name) mark(clause.name);
+			if (judge && bindings && ts.isNamedImports(bindings) && !clause?.isTypeOnly)
 				for (const el of bindings.elements)
 					if ((el.propertyName ?? el.name).text === 'createServer' && !el.isTypeOnly) hit(el);
 		}
 		if (ts.isVariableDeclaration(node) && isNamespace(node.initializer)) {
-			if (ts.isIdentifier(node.name)) namespaces.add(node.name.text);
-			else if (ts.isObjectBindingPattern(node.name))
-				for (const el of node.name.elements)
-					if (memberName(el.propertyName ?? el.name) === 'createServer') hit(el);
+			if (ts.isIdentifier(node.name)) mark(node.name);
+			else pattern(node.name, judge);
 		}
 		if (
 			ts.isBinaryExpression(node) &&
 			node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-			ts.isIdentifier(node.left) &&
 			isNamespace(node.right)
-		)
-			namespaces.add(node.left.text);
+		) {
+			const left = unwrap(node.left);
+			if (left && ts.isIdentifier(left)) mark(left);
+			else if (left) pattern(left, judge);
+		}
 		if (
+			judge &&
 			((ts.isPropertyAccessExpression(node) && node.name.text === 'createServer') ||
 				(ts.isElementAccessExpression(node) &&
 					memberName(node.argumentExpression) === 'createServer')) &&
 			isNamespace(node.expression)
 		)
 			hit(node);
-		ts.forEachChild(node, visit);
+		ts.forEachChild(node, (child) => visit(child, judge));
 	};
-	visit(sf);
+	let known = -1;
+	while (known !== origins.size) {
+		known = origins.size;
+		visit(sf, false);
+	}
+	visit(sf, true);
 	return hits;
 }
 
@@ -143,6 +190,19 @@ for (const [name, source] of [
     assert.deepEqual(viteCreateServerLines('sample.ts', source), [2]);
   });
 }
+
+test('R3: assignment destructuring keeps the Vite origin', () => {
+  const source = "const vite = await import('vite');\nlet createServer;\n({ createServer } = vite);";
+  assert.deepEqual(viteCreateServerLines('sample.ts', source), [3]);
+});
+test('R3: static namespace imports are visible above their declaration', () => {
+  const source = "function start() { return vite.createServer({}); }\nimport * as vite from 'vite';";
+  assert.deepEqual(viteCreateServerLines('sample.ts', source), [1]);
+});
+test('R3: a Node namespace may shadow the Vite namespace name', () => {
+  const source = "import * as vite from 'vite';\nasync function nodeServer() {\n  const vite = await import('node:http');\n  return vite.createServer();\n}";
+  assert.deepEqual(viteCreateServerLines('sample.ts', source), []);
+});
 
 test('no test under src/ or scripts/ starts a Vite server except through the helper', () => {
 	const files = [...testFiles(join(ROOT, 'src')), ...testFiles(join(ROOT, 'scripts'))];

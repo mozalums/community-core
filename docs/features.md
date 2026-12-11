@@ -10,6 +10,8 @@ The default group is served at clean root URLs (`/`, `/members`, `/admin`, and s
 
 `/manifesto`, `/code-of-conduct` and `/privacy` render the skin's `copy/manifesto.md`, `copy/code-of-conduct.md` and `copy/privacy.md`. A skin without one of them gets a 404 at that route and no navigation entry for it. [Skins](skin.md#copy) lists every copy file.
 
+The landing page's footer links each document the skin has, then shows the group name and a "Built on community-core" line linking to the core release the image was built from, or to the repository when the build names no release. A skin removes that line with `site.core_credit: false` (see [Identity keys](skin.md#identity-keys)).
+
 ## Development gate
 
 A shared password in front of the whole site, for the period where the deployment is being worked on and should not be publicly browsable. Off unless switched on.

@@ -54,6 +54,12 @@ export const EXCEPTIONS: readonly Exception[] = [
 		term: spell('moza', 'lum'),
 		reason:
 			"a review's reproduction committed byte for byte; it boots the production build the review ran, and rewording it would no longer be the reproduction"
+	},
+	{
+		path: 'src/lib/components/Landing.svelte',
+		term: spell('moza', 'lum'),
+		reason:
+			"the footer's credit links core's own repository, whose GitHub organization carries the community's name; a skin switches the line off with site.core_credit"
 	}
 ];
 

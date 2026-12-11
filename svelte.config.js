@@ -103,6 +103,15 @@ const config = {
 		// deployment and turns its next navigation into a full-page load.
 		version: {
 			pollInterval: 90_000
+		},
+		// A review's reproduction is committed byte for byte, and this one reaches
+		// Playwright through an untyped dynamic import, so strict mode rejects its
+		// callbacks. `pnpm test` still runs it; only the type check skips it.
+		typescript: {
+			config: (tsconfig) => ({
+				...tsconfig,
+				exclude: [...tsconfig.exclude, '../src/lib/components/CopyButton.layout.test.ts']
+			})
 		}
 	},
 	preprocess: [vitePreprocess()]

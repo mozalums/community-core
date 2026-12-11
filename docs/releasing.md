@@ -35,6 +35,7 @@ From a `main` whose CI passed:
    It refuses a tag that already exists or is not above the newest release by version order.
    Otherwise it opens the pull request `release v0.2.0` from `release/v0.2.0`, whose one commit adds `src/lib/skin/released/v0.2.0.yaml` holding the bytes of `skin/default/skin.yaml` at `main`'s head.
    Dispatching again while that pull request is open reports it and writes nothing.
+   A `release/v0.2.0` branch left from an abandoned release, with no pull request open, makes the run fail: delete the branch, then dispatch again.
 
 2. Approve and merge the release pull request.
    The merge runs the workflow again: it refuses unless the merge commit's copy matches `skin/default/skin.yaml` and the tag is new, then creates the annotated tag on the merge commit.
@@ -65,6 +66,7 @@ The workflow needs three things on this repository, and none of them is a tracke
 - **The secrets `SHIPYARD_APP_ID` and `SHIPYARD_APP_KEY`**: the App's numeric ID and a private key it issued.
   A run with either missing fails naming both.
 - **The repository variable `SITE_REPOS`**: each site repository as `owner/name`, separated by spaces.
+  Every site must belong to the same owner as this repository, because the workflow mints the App's token for that owner alone; a site elsewhere fails its pin.
   Empty or unset, a release is tagged and no pin pull request is opened.
 
 ### Releasing by hand

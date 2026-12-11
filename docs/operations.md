@@ -32,7 +32,7 @@ Sessions under the old address are not deleted, since the script reaches only Po
 
 `postgres-data` is dumped off the box once a day, encrypted to a key the host cannot read. `redis-data` is not, and does not need to be: the last two subsections say why, and what the schedule still leaves exposed. The destination is any `rclone` remote that meets the requirements under **Where it goes**; the commands below write it as `remote:example-backups/postgres`.
 
-```
+```text
 what      pg_dump -Fc of the whole database, member_avatar.bytes included
 when      daily, 03:15 UTC + up to 15 min of jitter
 how       docker compose --profile backup run --rm backup, from a systemd timer
@@ -45,7 +45,7 @@ ceiling   about 31 minutes waiting on a dead destination, 47 in any run
 
 **What a dead destination costs a run.** Every `rclone` call, and the heartbeat's `curl`, runs under an elapsed deadline enforced by `timeout`, which kills it, so a destination that never answers cannot hold the timer until `TimeoutStartSec=3600`. The `rclone` flags (`--contimeout`, `--timeout`, `--retries`) alone do not do this: `--timeout` is idle time, and a backend's retry pacer sleeps outside network I/O, so a B2 remote answering `503` with `Retry-After: 600` waits ten minutes with no idle timer running. `curl` has the same gap: `-m` bounds one attempt, and a monitor answering `503` with `Retry-After: 7200` overrides `--retry-delay` and sleeps two hours between attempts. The deadlines, each with 5 seconds' grace for the kill:
 
-```
+```text
 probe, before pg_dump      20 s    the dump is taken whatever it says
 upload, per file          900 s    1.1 GB at 1.3 MB/s, the pessimal dump in "What a dump holds"
 size check, listing        60 s
@@ -92,7 +92,7 @@ The retention prune refuses to run when nothing on the remote is recent. A run t
 
 Say it plainly: the destination is not trusted, whoever runs it. A dump of this database on somebody else's storage is the member directory on somebody else's storage, private fields and all, and a machine you run is one more machine someone can take. Every object is `age`-encrypted before it leaves, to recipients listed in `BACKUP_AGE_RECIPIENTS`.
 
-**The identity that decrypts them is not on the host being backed up, and must not be.** The host holds public recipients only. Somebody who takes root there can read the live database anyway, so putting the identity beside it would hand them the entire archive as well for no gain. The price is real and worth stating: a restore is a two-machine operation, and losing every copy of the identity loses every backup. Encrypt to **two** recipients — the operator's working identity and an escrow copy kept somewhere neither the box nor the laptop can reach.
+**The identity that decrypts them is not on the host being backed up, and must not be.** The host holds public recipients only. Somebody who takes root there can read the live database anyway, so putting the identity beside it would hand them the entire archive as well for no gain. The price is real and worth stating: a restore is a two-machine operation, and losing every copy of the identity loses every backup. Encrypt to **two** recipients: the operator's working identity and an escrow copy kept somewhere neither the box nor the laptop can reach.
 
 `age` rather than GnuPG: one file, one line to encrypt, no keyring to migrate, no agent to be unavailable and no expiry to surprise the person restoring at 03:00.
 
@@ -176,7 +176,7 @@ Three images carry every part of this, and two of them are already in the tree's
 | `lorem-host-migrate`   | the `migrate` profile, built locally | `Dockerfile`, `build` stage   |
 | `docker:28-cli`        | reproducing this off the host        | nothing; name the tag by hand |
 
-The first two are the deploy path. The third is only for exercising `deploy/backup.sh` somewhere that is not the host: the script wants `docker compose`, `age`, `rclone`, `flock` and GNU `stat` on Linux, and a container holding the host's docker socket is the cheapest way to get all five without installing them on a laptop:
+The first two are the deploy path. The third is only for exercising `deploy/backup.sh` somewhere that is not the host: the script wants `docker compose`, `age`, `rclone`, `curl` and `timeout` on Linux (`flock` too, or it warns that runs are not serialized), and a container holding the host's docker socket is the cheapest way to get all of them without installing them on a laptop:
 
 ```bash
 docker run -d --name lorem-backup-lab \
@@ -238,7 +238,7 @@ A nightly dump taken while a preview was stored carries it for the 30 days above
 
 Everything: `pg_dump -Fc` of the whole database, so `member_avatar.bytes` is in there as binary and not as a reference to something else. That column is the largest thing in the volume by a wide margin, and it is the reason to watch the size at all. Measured on a database seeded with 40 members, 30 cached Gravatars and 3 uploads at the app's 2 MB ceiling:
 
-```
+```text
 avatar bytes in Postgres     9,977,856
 pg_dump -Fc output          11,405,405     1.14x
 age-encrypted object        11,408,389     +2,984 bytes of header
@@ -247,7 +247,7 @@ everything except avatars      ~21,900     the other seven tables, all of them
 
 The dump does not shrink the largest thing in it: JPEG and PNG payloads are already compressed, and the custom format's escaping costs about 14% on top. Plan on that multiplier, not on a compression ratio.
 
-So the trajectory is set by avatars alone. At the observed shape — most members on a Gravatar around 120 KB, a minority uploading — 500 members lands near 70 MB a dump and about 2 GB across a 30-day window. The pessimal case is every member uploading at the 2 MB cap: 500 members is then 1.1 GB a dump and 34 GB retained. Both fit an object store or a NAS share without thought; what does not fit without notice is the upload window on this host's uplink, which is the thing to re-measure if `member_avatar` ever passes a few hundred megabytes.
+So the trajectory is set by avatars alone. At the observed mix (most members on a Gravatar around 120 KB, a minority uploading), 500 members lands near 70 MB a dump and about 2 GB across a 30-day window. The pessimal case is every member uploading at the 2 MB cap: 500 members is then 1.1 GB a dump and 34 GB retained. Both fit an object store or a NAS share without thought; what does not fit without notice is the upload window on this host's uplink, which is the thing to re-measure if `member_avatar` ever passes a few hundred megabytes.
 
 ### Restoring
 
@@ -340,7 +340,7 @@ curl -sI https://www.example.org/healthz
 
 The last step is `up --build`, never `start`. The migrate step runs the checkout's migrations, but `start` resumes the stopped container with the image it was created from, so an app built from an older commit comes back against a schema it cannot read: migration 16 drops two columns that earlier app code still selects. `up -d --build lorem-host` builds the app from this checkout and recreates the container whenever that image differs from the one it runs, so the code serving the restored database is the code whose migrations just ran. On a fresh host, such as the target of a [move](deployment.md#moving-hosts), no app container exists yet: `stop` has nothing to stop and the same `up` creates it.
 
-The migrate step is not redundant. The dump carries the schema as of the moment it was taken; the checkout may be ahead of it, and `schema_migrations` came back in the dump, so the runner applies exactly the difference and asserts the ledger matches the tree. A dump taken before migration 15 makes the runner refuse until you add `-e LOREM_WRITERS_STOPPED=lorem`; the app is already stopped here, so that is the only change.
+The migrate step is not redundant. The dump carries the schema as of the moment it was taken; the checkout may be ahead of it, and `schema_migrations` came back in the dump, so the runner applies exactly the difference and asserts the ledger matches the tree. A dump taken before any of migrations 13, 15, 16, 22 or 23 makes the runner refuse until you add `-e LOREM_WRITERS_STOPPED=lorem`; the app is already stopped here, so that is the only change.
 
 **5. Delete the plaintext.** It is the whole member directory, unencrypted, on a shared host:
 
@@ -355,7 +355,7 @@ Restoring one table rather than all of them is what `-Fc` is for: `pg_restore -t
 
 ### Redis is still not backed up, on purpose
 
-`redis-data` holds sessions and 30-minute magic-link token hashes, and nothing else. Losing it costs everyone signed in one sign-in, and costs an in-flight magic link a second click on "email me a link". There is nothing in there a restore would return that a member cannot recreate in ten seconds, and a backup of it would be a rolling copy of every live session token sitting on a third party's storage — a liability with no matching benefit. It stays unprotected as a decision, not as an oversight. What would reverse it is Redis being given anything that is not reconstructible from a sign-in.
+`redis-data` holds sessions and 30-minute magic-link token hashes, and nothing else. Losing it costs everyone signed in one sign-in, and costs an in-flight magic link a second click on "email me a link". There is nothing in there a restore would return that a member cannot recreate in ten seconds, and a backup of it would be a rolling copy of every live session token sitting on a third party's storage, a liability with no matching benefit. It stays unprotected as a decision, not as an oversight. What would reverse it is Redis being given anything that is not reconstructible from a sign-in.
 
 ### What is still unprotected
 
@@ -380,15 +380,15 @@ That is the whole boundary in both directions. Inbound, the socket exists only o
 
 `HOST` is deliberately unset in `docker-compose.yml`. The image defaults to `0.0.0.0`, which is the container's namespace and not the host's. Pinning `127.0.0.1` there binds a loopback the port mapping cannot reach, and every proxied request 502s.
 
-**Postgres and Redis are services in the same compose file and cross no boundary.** The app reaches them at `postgres:5432` and `redis:6379`, names that resolve on the compose network alone. Neither carries a `ports:` key: a database published even to `127.0.0.1` is on a shared host's loopback, which is the same finding in miniature, and Redis holds the sessions — reaching that port is signing in as anyone. Nothing bridges to the host, so `extra_hosts` is gone with the host-bound Postgres it was for.
+**Postgres and Redis are services in the same compose file and cross no boundary.** The app reaches them at `postgres:5432` and `redis:6379`, names that resolve on the compose network alone. Neither carries a `ports:` key: a database published even to `127.0.0.1` is on a shared host's loopback, which is the same finding in miniature, and Redis holds the sessions: reaching that port is signing in as anyone. Nothing bridges to the host, so `extra_hosts` is gone with the host-bound Postgres it was for.
 
-The app takes the full posture: `read_only: true` with a 64 MB `tmpfs` on `/tmp` (it persists to Postgres and Redis and writes no files), `cap_drop: [ALL]`, `no-new-privileges`, 512 MB. The image already runs `USER node`. Redis takes the same posture and holds no capabilities either, because `user: redis` skips the entrypoint's root branch entirely — the image ships `/data` owned by `redis`, so nothing needs chowning. It runs unauthenticated: nothing off that network can reach the port.
+The app takes the full posture: `read_only: true` with a 64 MB `tmpfs` on `/tmp` (it persists to Postgres and Redis and writes no files), `cap_drop: [ALL]`, `no-new-privileges`, 512 MB. The image already runs `USER node`. Redis takes the same posture and holds no capabilities either, because `user: redis` skips the entrypoint's root branch entirely; the image ships `/data` owned by `redis`, so nothing needs chowning. It runs unauthenticated: nothing off that network can reach the port.
 
 Postgres is the one that cannot. Its entrypoint chowns `PGDATA`, runs `initdb` and writes a socket to `/var/run/postgresql`, so `read_only: true` fails on first boot and a bare `cap_drop: [ALL]` fails with it. It keeps `no-new-privileges` and drops every capability except the five that work needs (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID`), which still costs it `NET_RAW`, `MKNOD`, `SYS_CHROOT` and the rest of Docker's default set.
 
 Memory ceilings are explicit on every container: 512 MB app, 512 MB Postgres, 256 MB Redis, so the stack fits in about 1.3 GB beside whatever else the host runs. Redis carries `maxmemory 192mb` with `allkeys-lru` under its own limit, so memory pressure evicts a session rather than handing the OOM killer a choice of victims on a machine that may also serve other sites.
 
-`depends_on` with `condition: service_healthy` orders the app behind both data services, each with a real healthcheck. The app tolerates an absent database — `ensureSchema` logs `schema.migrate.error` and keeps serving — so losing that race yields a live site on an empty schema, which is worse than a container that refuses to start.
+`depends_on` with `condition: service_healthy` orders the app behind both data services, each with a real healthcheck. The app tolerates an absent database (`ensureSchema` logs `schema.migrate.error` and keeps serving), so losing that race yields a live site on an empty schema, which is worse than a container that refuses to start.
 
 ## Reverse proxy
 
@@ -399,11 +399,11 @@ Rate limiting and abuse logging key on the client address, and `adapter-node` re
 | Variable         | Value             | Why                                                  |
 | ---------------- | ----------------- | ---------------------------------------------------- |
 | `ADDRESS_HEADER` | `X-Forwarded-For` | Read the client address from the header nginx writes |
-| `XFF_DEPTH`      | `1`               | One trusted hop — nginx, with nothing in front of it |
+| `XFF_DEPTH`      | `1`               | One trusted hop: nginx, with nothing in front of it  |
 
 Both live in `docker-compose.yml`, and both are pointless without the `proxy_set_header X-Forwarded-For` line in the server block: nginx passes a client-supplied header through untouched, so setting `ADDRESS_HEADER` alone lets the caller choose their own rate-limit key. `XFF_DEPTH` counts proxies from the app backwards; a value above the real hop count reads an entry the client wrote. Add a CDN or load balancer in front of nginx and the count goes up in the same change.
 
-The app is deliberately unimpressed by disagreement between the two: a request missing the header logs `proxy.address-header-missing` at warn and keys on the peer address instead (`src/lib/server/client-address.ts`). Local `pnpm dev` sets neither variable and needs no proxy — the peer is already the client there.
+The app is deliberately unimpressed by disagreement between the two: a request missing the header logs `proxy.address-header-missing` at warn and keys on the peer address instead (`src/lib/server/client-address.ts`). Local `pnpm dev` sets neither variable and needs no proxy; the peer is already the client there.
 
 ## Logs
 
@@ -465,7 +465,7 @@ Split between the app and the proxy, one owner per header, because the same head
 | `X-Frame-Options`           | `src/lib/server/security-headers.ts` | `DENY`                                                            |
 | `Strict-Transport-Security` | `deploy/nginx/example.conf`          | `max-age=63072000; includeSubDomains`                             |
 
-The app takes everything except HSTS: those headers are then version-controlled, true under `pnpm dev`, and present on the endpoints (`/avatar/<id>`, `/api/*`) that a page CSP never touches. nginx takes HSTS alone, because TLS terminates there and the responses nginx generates itself — the `:80` redirect, a 413 from `client_max_body_size`, a 502 while the container restarts — never reach the app. `add_header` does not inherit into a `location` block that declares one of its own, so a new `location` has to repeat the HSTS line.
+The app takes everything except HSTS: those headers are then version-controlled, true under `pnpm dev`, and present on the endpoints (`/avatar/<id>`, `/api/*`) that a page CSP never touches. nginx takes HSTS alone, because TLS terminates there and the responses nginx generates itself (the `:80` redirect, a 413 from `client_max_body_size`, a 502 while the container restarts) never reach the app. `add_header` does not inherit into a `location` block that declares one of its own, so a new `location` has to repeat the HSTS line.
 
 `/auth/*` tightens to `strict-origin` because a magic-link token rides in the query string: the page that renders when a token is missing, used or expired keeps `?token=…` in the address bar, and an outbound click from there would otherwise put a live sign-in URL in a third party's referrer log. `strict-origin` sends the bare origin to every destination and a path to none, so the token cannot ride out.
 
@@ -475,7 +475,7 @@ That interaction is invisible to local development: `@sveltejs/kit`'s `respond.j
 
 Two surfaces carry nothing, both deliberately:
 
-- **Static files** (`/_app/*`, `/fonts/*`, `/imgs/*`, `/favicon.*`, `/robots.txt`). `adapter-node` serves these from its own middleware, ahead of SvelteKit's hooks, so no handler sees them. Repo-controlled content only — nothing user-supplied is served from those paths (uploads go through `/avatar/<id>`, which is an app route and does carry the baseline). Serving user content from a static path is the trigger to move these headers into a dedicated nginx `location`.
+- **Static files** (`/_app/*`, `/fonts/*`, `/imgs/*`, `/favicon.*`, `/robots.txt`). `adapter-node` serves these from its own middleware, ahead of SvelteKit's hooks, so no handler sees them. Repo-controlled content only: nothing user-supplied is served from those paths (uploads go through `/avatar/<id>`, which is an app route and does carry the baseline). Serving user content from a static path is the trigger to move these headers into a dedicated nginx `location`.
 - **Redirects thrown by a hook** — the 303 to `/login` from the auth gate in `hooks.server.ts`. A redirect thrown inside `handle` unwinds past the outer handlers, so nothing decorates it. No body, and the destination carries the full set. Redirects thrown by a `load` (the magic-link success hop) go through `resolve()` and do carry the headers.
 
 ## Mail DNS

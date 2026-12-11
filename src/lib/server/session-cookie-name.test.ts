@@ -454,7 +454,7 @@ test('docs/configuration.md documents SESSION_COOKIE_NAME beside the hostname va
 	];
 	for (const [what, pattern] of expected) assert.match(section, pattern, what);
 
-	const signIn = flat(features).match(/- `\/auth\/magic` — .*?mints a session in \*\*Redis\*\*, carried by the cookie ([^.]*)\./);
+	const signIn = flat(features).match(/- `\/auth\/magic`(?: —|:) .*?mints a session in \*\*Redis\*\*, carried by the cookie ([^.]*)\./);
 	assert.ok(signIn, 'the /auth/magic description no longer says which cookie carries the session');
 	assert.match(signIn[1], /`SESSION_COOKIE_NAME`/);
 	assert.ok(

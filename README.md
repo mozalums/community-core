@@ -7,11 +7,12 @@ One deployment serves one community. The community's name, copy, logos, colors a
 ## What a community gets
 
 - **A public landing page** in the community's own words, Markdown from the skin plus a section admins edit in the app.
-- **Passwordless sign-in.** A member enters an address and confirms the link mailed to it. Sessions last 24 hours.
+- **Passwordless sign-in.** A member enters an address and confirms the link mailed to it, or signs in with a passkey. Sessions last 24 hours.
 - **Gated access.** A signed-in address that is a member reaches the directory; any other is offered a membership request form, which admins approve or deny.
 - **A member directory** with free-text search across profile fields, starred people, profile pages and avatars served from the site's own domain, with Gravatar as a cached fallback.
 - **Self-service profiles.** Members edit or delete their own; the fields, and which of them only admins see, come from the skin.
-- **Admin tools**: admin grants, roster export and import as CSV with a preview before anything changes, and an audit trail of every change with retention windows.
+- **GitHub access.** A member links their GitHub account, and, where the skin turns it on, requests collaborator access to a configured repository; admins grant it automatically or by hand, and can block an account.
+- **Admin tools**: admin grants, the homepage member showcase, roster export and import as CSV with a preview before anything changes, and an audit trail of every change with retention windows.
 
 [Features](docs/features.md) describes each one in full.
 
@@ -86,7 +87,7 @@ A skin is a directory, selected at build time by `SKIN_DIR`, holding `skin.yaml`
 
 ## Documentation
 
-- [Features](docs/features.md): sign-in, membership requests, admin access, roster export and import, the audit trail, the directory, routes and mail.
+- [Features](docs/features.md): sign-in and passkeys, GitHub linking and repo access, membership requests, the homepage showcase, admin access, roster export and import, the audit trail, the directory, routes and mail.
 - [Skins](docs/skin.md): every `skin.yaml` key, the copy files, the theme and the static files.
 - [Configuration](docs/configuration.md): every environment variable, its type, default and what breaks without it.
 - [Data model](docs/data-model.md): the tables, and how profile fields are stored.
@@ -99,7 +100,7 @@ A skin is a directory, selected at build time by `SKIN_DIR`, holding `skin.yaml`
 
 ## Built with
 
-SvelteKit 2 and Svelte 5 on `adapter-node`, Tailwind 3, `markdown-it` for skin and admin Markdown, Postgres (`pg`) for all member data, Redis for sessions and sign-in tokens, and an SMTP submission client of its own in `src/lib/server/smtp.ts`. pnpm 10, Node 22.
+SvelteKit 2 and Svelte 5 on `adapter-node`, Tailwind 3, `markdown-it` for skin and admin Markdown, Postgres (`pg`) for all member data, Redis for sessions and sign-in tokens, and an SMTP submission client of its own in `src/lib/server/smtp.ts` (Mailgun stays selectable through `MAIL_TRANSPORT=mailgun` as a rollback). pnpm 10, Node 22.
 
 ## Authors
 

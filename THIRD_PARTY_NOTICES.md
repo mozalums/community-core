@@ -31,6 +31,34 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## Heroicons
+
+The inline SVG icons drawn from [Heroicons](https://github.com/tailwindlabs/heroicons) in `src/lib/components/` and `src/routes/` carry its path data. Among them are the admin navigation icons in `src/routes/group/[slug]/admin/+layout.svelte`, the menu icons in `src/lib/components/TopNav.svelte`, and the mini `document-duplicate` and `check` glyphs in `src/lib/components/CopyButton.svelte`.
+
+```text
+MIT License
+
+Copyright (c) Tailwind Labs, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Font Awesome Free
 
 `src/lib/site-glyphs.ts` carries the path data of nine Font Awesome Free 7.3.1 icons (`linkedin`, `github`, `gitlab`, `mastodon`, `bluesky`, `instagram`, `x-twitter`, `youtube` and the solid `globe`), copied from the pinned `@fortawesome/fontawesome-free` package. The profile and the profile form draw them beside the name of each site a member links to.

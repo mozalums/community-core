@@ -266,7 +266,11 @@ test('F7 R6: --apply links only the unambiguous members, in one audited transact
 			'the city text and the country are left as they were'
 		);
 		assert.deepEqual(await backfillAudits(c), [
-			{ category: 'content', action: 'location.backfill', meta: { linked: 3 } }
+			{
+				category: 'content',
+				action: 'location.backfill',
+				meta: { linked: 3, fromOther: 0, fromCity: 3 }
+			}
 		]);
 	})
 );

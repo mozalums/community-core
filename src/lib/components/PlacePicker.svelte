@@ -52,8 +52,10 @@
 	let asked = 0;
 
 	// The props this picker last took its text and pick from. The page can
-	// hand a mounted picker another member's city, or the same one again in a
-	// new object; only a different value resets what the member is editing.
+	// hand a mounted picker a changed city, or the same one again in a new
+	// object; only a different value resets what the member is editing. A
+	// different member is the page's to handle: it remounts the picker, since
+	// two members can store the same city.
 	let context: string | undefined;
 
 	$effect(() => {
@@ -152,10 +154,14 @@
 				if (active >= 0 && active <= last) pick(results[active]);
 				else close();
 				break;
-			case 'Escape':
-				if (!open) return;
+			case 'Escape': {
+				// A lookup still waiting on its timer or its answer is retired
+				// too, so the list cannot open after the member dismissed it.
+				const wasOpen = open;
 				close();
+				if (!wasOpen) return;
 				break;
+			}
 			default:
 				return;
 		}

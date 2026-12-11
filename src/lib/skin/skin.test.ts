@@ -907,9 +907,10 @@ const SKIN_SUBJECT: Record<string, string> = {
 // default skin by name, which selects nothing the package command does not.
 // Only that one literal is set aside; any other selection in them still counts.
 const DEFAULT_SKIN_CHILD = new Set([
-	'src/lib/server/repo-access-db-isolation.review-probe.test.ts'
+	'src/lib/server/repo-access-db-isolation.review-probe.test.ts',
+	'src/lib/server/geo/f7-round2-backfill.pg.test.ts'
 ]);
-const DEFAULT_SKIN_FOR_CHILD = /SKIN_DIR: 'skin\/default'/g;
+const DEFAULT_SKIN_FOR_CHILD = /SKIN_DIR: ?'skin\/default'/g;
 
 test('R7: no application test selects a skin, by environment, by directory or by reading another skin as data', () => {
 	const all = testFiles();

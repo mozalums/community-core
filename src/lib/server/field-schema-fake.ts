@@ -300,3 +300,8 @@ export const PLACES_FIELDS: readonly SkinField[] = [
 	plain('land', { label: 'Country', options: 'countries', required: true }),
 	plain('town', { label: 'Town', column: 'city', options: 'places' })
 ];
+
+export const BACKFILL_FIELDS: readonly SkinField[] = FILTER_SEARCH_FIELDS.map((f) =>
+  f.key === 'country' ? { ...f, options: 'countries' } :
+  f.key === 'city' ? { ...f, options: 'cities' } : f
+);

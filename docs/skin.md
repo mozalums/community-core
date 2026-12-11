@@ -42,7 +42,7 @@ The skin is validated twice by the same loader: by `pnpm build`, which fails on 
 Every message names the file, the key, what was found, and what was expected:
 
 ```text
-skin/default/skin.yaml: site.legl_name: found an unknown key, expected one of domain, legal_name
+skin/default/skin.yaml: site.legl_name: found an unknown key, expected one of domain, legal_name, name, default_group
 skin/default/skin.yaml: site.legal_name: found nothing, expected a string (required)
 ```
 
@@ -58,7 +58,7 @@ skin/default/skin.yaml: schema: found the number 2, expected one of the schema v
 
 ## Keys
 
-The following table lists every key in the order the schema declares it. No key has a default in version `1`: a required key must be present, and an optional key that is absent stays unset. A key marked required inside an optional mapping (`mail.credit.name`) is required only when that mapping is present.
+The following table lists every key in the order the schema declares it. A required key must be present. An optional key that is absent takes the value in the **Default** column, and stays unset where that column says none. A key marked required inside an optional mapping (`mail.credit.name`) is required only when that mapping is present.
 
 <!-- skin-keys:begin -->
 
@@ -533,7 +533,7 @@ An address that appears twice, or that takes a login account's, stops the seed b
 
 ## Compatibility
 
-From `v0.1.0`, a minor or patch release of core keeps every released skin loading. `src/lib/skin/released/` holds one `skin.yaml` per core release, named by tag (`v0.1.0.yaml`), and a test loads each against the current schema. It is empty until the first tag.
+From `v0.1.0`, a minor or patch release of core keeps every released skin loading. `src/lib/skin/released/` holds one `skin.yaml` per core release, named by tag (`v0.1.0.yaml`), and a test loads each against the current schema. Releases `v0.1.1` through `v0.1.14` shipped without one, so it holds `v0.1.0.yaml` alone until the release workflow cuts the next tag ([Releasing](releasing.md)).
 
 That test failing is the definition of a breaking change. A breaking change ships only in a major release, and the file it broke is removed in that release's commit, never edited.
 

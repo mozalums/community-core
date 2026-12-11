@@ -5,23 +5,23 @@ Every job is defined in `.github/workflows/ci.yml`.
 
 ## Jobs
 
-| Job       | Runs on                                                            | Catches                                                                                                                                        |
-| --------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check`   | every PR and push                                                  | Code that does not type-check (`pnpm check`) or does not build (`pnpm build`)                                                                  |
-| `test`    | every PR and push, in 3 shards                                     | Wrong behavior: search, field privacy, admin-only pages, sign-in and passkeys, import and export, profile links, migrations, the browser forms |
-| `upgrade` | every PR and push                                                  | A database built by the newest release tag that this code cannot migrate without a manual step                                                 |
-| `build`   | a change to the skin, the split, the build config or CI            | A build that carries a community's skin into core, or two skins that serve each other's files                                                  |
-| `deploy`  | a change under `deploy/`, `docker-compose.yml`, `Dockerfile` or CI | A deploy that breaks a running site: the wrong core pin, a failed rollback, an interrupted update, a migration run with writers up             |
-| `backup`  | a change to `deploy/backup*` or CI                                 | Backups that stop silently, delete files they did not write, or hang on a throttled destination or heartbeat monitor                           |
+| Job       | Runs on                                                                          | Catches                                                                                                                                        |
+| --------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `check`   | every PR and push                                                                | Code that does not type-check (`pnpm check`) or does not build (`pnpm build`)                                                                  |
+| `test`    | every PR and push, in 3 shards                                                   | Wrong behavior: search, field privacy, admin-only pages, sign-in and passkeys, import and export, profile links, migrations, the browser forms |
+| `upgrade` | every PR and push                                                                | A database built by the newest release tag that this code cannot migrate without a manual step                                                 |
+| `build`   | a change to the skin, the split, the build config or CI                          | A build that carries a community's skin into core, or two skins that serve each other's files                                                  |
+| `deploy`  | a change under `deploy/`, `docker-compose*`, `Dockerfile`, `scripts/e44-*` or CI | A deploy that breaks a running site: the wrong core pin, a failed rollback, an interrupted update, a migration run with writers up             |
+| `backup`  | a change to `deploy/backup*` or CI                                               | Backups that stop silently, delete files they did not write, or hang on a throttled destination or heartbeat monitor                           |
 
 A push to `main` runs every job whatever it changed, so a path filter that misses a file lets one PR through and never `main`.
 `scripts/ci-scope.sh` decides which path-scoped jobs a PR needs, and `scripts/ci-scope.test.sh` checks that decision before the `changes` job uses it.
-The `changes` job also runs `scripts/release.test.sh`, which drives the release script against a stub `gh` and fails on any call it would make that [releasing](releasing.md) does not describe.
+The `changes` job also runs `scripts/release.test.sh`, which drives the release script against a stub `gh`, asserts every GitHub call it makes and its body, and checks that [releasing](releasing.md) still states the procedure.
 When the script cannot compute a diff it runs every job.
 
 ## The test job
 
-`test` runs `src/**/*.test.ts` and `scripts/*.test.*` with `node --test`, split by `--test-shard` across three runners.
+`test` runs `src/**/*.test.ts` and `scripts/*.test.{ts,mts,mjs}` with `node --test`, split by `--test-shard` across three runners.
 Each runner has its own Postgres 17.4, the version `docker-compose.yml` pins, and sets `AUDIT_TEST_DATABASE_URL` to it, so the database tests run in CI rather than only on a developer's machine.
 
 The suite holds three kinds of test:
@@ -36,12 +36,12 @@ Tests start their in-process Vite servers through `startViteServer` in `src/lib/
 It exists because a search that took three seconds passed every other test.
 
 Tests whose name contains `[build]` build the whole site, at 15 to 30 seconds each.
-`test` skips them by name, and `build` runs only them.
+`test` skips them by name, and `build` runs them, plus `scripts/e45-review-external-dependency-path.test.mjs` when `skin-repository/` exists.
 
 ## Running tests locally
 
 ```bash
-pnpm test                                   # everything except the database tests
+pnpm test                                   # src/ only, [build] included; database tests skip
 AUDIT_TEST_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/test pnpm test
 ```
 

@@ -1795,8 +1795,15 @@ test(
 			[],
 			'a built file is named after the community'
 		);
+		// The footer credit links core's own repository, whose GitHub organization
+		// carries a community's name; scripts/check-neutral.ts excepts the same
+		// line in source. Only that address is removed, so any other mention fails.
+		const coreRepo = /const CORE_REPO = '([^']+)'/.exec(
+			read('src/lib/components/Landing.svelte')
+		)?.[1];
+		assert.ok(coreRepo, 'Landing.svelte no longer declares CORE_REPO');
 		assert.deepEqual(
-			files.filter((p) => pattern.test(shippedText(p, dir))),
+			files.filter((p) => pattern.test(shippedText(p, dir).split(coreRepo).join(''))),
 			[],
 			'a built file names the community'
 		);

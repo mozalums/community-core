@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test } from 'node:test';
-import { createServer, type ViteDevServer } from 'vite';
+import type { ViteDevServer } from 'vite';
+import { startViteServer } from '$lib/server/vite-test-server';
 import { EVERY_ROLE_FIELDS, fieldSchemaWith } from '$lib/server/field-schema-fake';
 
 mock.module('$lib/server/field-schema', { namedExports: fieldSchemaWith(EVERY_ROLE_FIELDS) });
@@ -122,7 +123,7 @@ after(async () => {
 	await vite?.close();
 });
 async function render(route: string, props: Record<string, unknown>): Promise<string> {
-	vite ??= await createServer({
+	vite ??= await startViteServer({
 		server: { middlewareMode: true, watch: null, hmr: false },
 		appType: 'custom',
 		logLevel: 'silent'

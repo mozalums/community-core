@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { createServer } from 'vite';
+import { startViteServer } from '$lib/server/vite-test-server';
 import { coreSite, checkLinks } from '$lib/links';
 mock.module('$lib/server/postgres', {
 	namedExports: {
@@ -24,12 +24,15 @@ for (const c of [
 	{ required: false, emptiedRows: [0, 1], remainingSites: [], expectedValid: true }
 ] satisfies RemovalCase[]) {
 	test(`R5/R7: no-JavaScript required=${c.required}, clearing rows ${c.emptiedRows} permits this valid remaining answer`, async () => {
-		const server = await createServer({
+		const server = await startViteServer({
 			server: { middlewareMode: true, watch: null, hmr: false },
 			appType: 'custom',
 			logLevel: 'silent'
 		});
-		const browser = await launchChromium();
+		const browser = await launchChromium().catch(async (err: unknown) => {
+			await server.close();
+			throw err;
+		});
 		try {
 			const { default: LinksField } = await server.ssrLoadModule(
 				'/src/lib/components/LinksField.svelte'
@@ -76,8 +79,7 @@ for (const c of [
 				JSON.stringify({ c, entries, invalid: result.invalid })
 			);
 		} finally {
-			await browser.close();
-			await server.close();
+			await browser.close().finally(() => server.close());
 		}
 	});
 }

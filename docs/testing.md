@@ -30,6 +30,8 @@ The suite holds three kinds of test:
 - **Database tests** (`*.pg.test.ts`) run real SQL against that Postgres. They skip, saying why, when `AUDIT_TEST_DATABASE_URL` is unset. Search, field visibility, member writes, imports and the audit log are tested here because a stubbed query cannot show what Postgres does with the SQL.
 - **Browser tests** mount a Svelte component in headless Chromium and drive it with real clicks and keys. `scripts/chromium.ts` downloads the Chromium build `playwright-core` pins on first use.
 
+Tests start their in-process Vite servers through `startViteServer` in `src/lib/server/vite-test-server.ts`, which gives each server its own dependency cache, so test files running at once never share `node_modules/.vite`.
+
 `src/lib/server/member-search-speed.pg.test.ts` times a search over 1000 members against an unfiltered directory load on the same machine, and fails a search that costs more than 60 such loads.
 It exists because a search that took three seconds passed every other test.
 

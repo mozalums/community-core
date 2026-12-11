@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { createServer } from 'vite';
+import { startViteServer } from '$lib/server/vite-test-server';
 import { compile } from 'svelte/compiler';
 import { launchChromium } from '../../../scripts/chromium';
 import { DIALING_CODES, matchDialingCode } from '../data/field-options';
@@ -178,7 +178,7 @@ test('E52 R1/R3: the component posts its state through a hidden input under the 
 });
 
 test('E52 R3: rendered without JavaScript it is a native select keeping an off-list value', async () => {
-	const server = await createServer({
+	const server = await startViteServer({
 		server: { middlewareMode: true, watch: null, hmr: false },
 		appType: 'custom'
 	});

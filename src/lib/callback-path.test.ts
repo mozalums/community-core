@@ -131,13 +131,13 @@ test('every redirect sink passes its destination through safeLocalPath', async (
 // prints the prop observes the value the modal would submit, whatever
 // expression the page uses to produce it.
 test('the group page hands LoginModal a fallback for /\\evil.example', async () => {
-	const { createServer } = await import('vite');
+	const { startViteServer } = await import('$lib/server/vite-test-server');
 	const stubs: Record<string, string> = {
 		'/src/lib/components/LoginModal.svelte':
 			'<script>let { callbackUrl } = $props();</script><output data-callback={callbackUrl}></output>',
 		'/src/lib/components/Landing.svelte': '<script>let {} = $props();</script>'
 	};
-	const server = await createServer({
+	const server = await startViteServer({
 		server: { middlewareMode: true, watch: null, hmr: false },
 		appType: 'custom',
 		plugins: [

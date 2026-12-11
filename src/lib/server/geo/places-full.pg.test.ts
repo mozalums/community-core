@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
+import { COUNTRIES } from '../../data/field-options';
 import { migrate } from '../migrations';
 import { isolateGeo } from './geo-fixture';
-import { GEO_SNAPSHOT_FILE, loadGeoSnapshot } from './places';
+import { GEO_SNAPSHOT_FILE, inCountry, loadGeoSnapshot } from './places';
 import { parseSnapshot } from './snapshot';
 
 // The one test on the full vendored file; every other place test runs on the
-// fixture (places.pg.test.ts). It loads into empty tables of its own, as the
-// migration does on a new database, and rolls back.
+// fixture. It checks the file itself (size, rows, the counts R1 names, every
+// country COUNTRIES offers), then loads it into empty tables of its own, as
+// the migration does on a new database, and rolls back.
 //
 //   AUDIT_TEST_DATABASE_URL=postgres://… pnpm test
 const url = process.env.AUDIT_TEST_DATABASE_URL;
@@ -23,23 +25,50 @@ after(async () => {
 	await pool?.end();
 });
 
-test('F7 R2: the full vendored snapshot loads in under 30 seconds', opts, async () => {
-	const file = parseSnapshot(readFileSync(GEO_SNAPSHOT_FILE));
-	const c = await pool!.connect();
-	try {
-		await c.query('BEGIN');
-		await isolateGeo(c);
-		const started = Date.now();
-		await loadGeoSnapshot(c);
-		const ms = Date.now() - started;
-		assert.ok(ms < 30_000, `${ms} ms`);
-		const { rows } = await c.query(
-			`SELECT (SELECT count(*)::int FROM geo_place) AS places,
-			        (SELECT snapshot_date::text FROM geo_snapshot) AS date`
+test(
+	'F7 R1 R2: the full vendored snapshot stays under 8 MB and loads in under 30 seconds',
+	opts,
+	async () => {
+		assert.ok(statSync(GEO_SNAPSHOT_FILE).size < 8 * 1024 * 1024);
+		const file = parseSnapshot(readFileSync(GEO_SNAPSHOT_FILE));
+		assert.ok(file.places.length > 230_000, `${file.places.length} places`);
+		assert.equal(new Set(file.places.map((p) => p.id)).size, file.places.length);
+		for (const p of file.places) {
+			for (const a of p.alternates) {
+				assert.match(a, /^[A-Za-z .'-]+$/);
+				assert.ok(a !== p.name && a !== p.asciiName, `${p.id} repeats its name as an alternate`);
+			}
+		}
+		assert.equal(
+			file.places.filter((p) => p.name === 'Springfield' && p.countryCode === 'US').length,
+			22
 		);
-		assert.deepEqual(rows[0], { places: file.places.length, date: file.date });
-	} finally {
-		await c.query('ROLLBACK');
-		c.release();
+		assert.equal(file.places.filter((p) => p.name === 'Paris').length, 11);
+		const countries = [...new Map(file.places.map((p) => [p.countryCode, p])).values()];
+		const byCode = (code: string) => countries.find((p) => p.countryCode === code)!;
+		assert.deepEqual(
+			COUNTRIES.filter((c) => !countries.some((p) => inCountry(p, c))),
+			[]
+		);
+		assert.ok(inCountry(byCode('CI'), 'Ivory Coast'));
+		assert.ok(inCountry(byCode('CZ'), 'Czech Republic'));
+		assert.ok(!inCountry(byCode('CG'), 'DR Congo'));
+		const c = await pool!.connect();
+		try {
+			await c.query('BEGIN');
+			await isolateGeo(c);
+			const started = Date.now();
+			await loadGeoSnapshot(c);
+			const ms = Date.now() - started;
+			assert.ok(ms < 30_000, `${ms} ms`);
+			const { rows } = await c.query(
+				`SELECT (SELECT count(*)::int FROM geo_place) AS places,
+			        (SELECT snapshot_date::text FROM geo_snapshot) AS date`
+			);
+			assert.deepEqual(rows[0], { places: file.places.length, date: file.date });
+		} finally {
+			await c.query('ROLLBACK');
+			c.release();
+		}
 	}
-});
+);

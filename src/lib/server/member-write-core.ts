@@ -320,24 +320,31 @@ export async function updateMemberIn(client: Client, u: UpdateInput): Promise<nu
 		current
 	});
 
-	// Only URL keys the caller submitted take part. An omitted one keeps both
-	// stored copies, even where they disagree, because nothing this write was
-	// given says which is right; fieldsFor returns the whole schema, so the
-	// own-key test is what keeps an avatar write from rebuilding a website.
-	const urlKeys = fieldsFor(Object.keys(patch), DEFAULT_FIELD_SCHEMA)
-		.filter((f) => f.type === 'url' && Object.hasOwn(patch, f.key))
-		.map((f) => f.key);
+	// Only URL and place keys the caller submitted take part. An omitted one
+	// keeps both stored copies, even where they disagree, because nothing this
+	// write was given says which is right; fieldsFor returns the whole schema,
+	// so the own-key test is what keeps an avatar write from rebuilding a
+	// website.
+	const submitted = fieldsFor(Object.keys(patch), DEFAULT_FIELD_SCHEMA).filter((f) =>
+		Object.hasOwn(patch, f.key)
+	);
+	const urlKeys = submitted.filter((f) => f.type === 'url').map((f) => f.key);
+	const settleKeys = [
+		...urlKeys,
+		...submitted.filter((f) => f.options === 'places').map((f) => f.key)
+	];
 	const exact = new Set(urlKeys.filter((k) => String(patch[k]).trim() !== ''));
 	const { next, changed } = computeDelta(current, patch, exact);
-	// A typed column copied from a submitted URL field is rebuilt when its
-	// stored bytes differ from what the submission leaves, even when the JSON
-	// already matched: a checked value replaces a legacy spelling, and an
-	// explicit clear empties a column whose JSON source was already gone.
-	const rebuilt = deriveColumns(next, urlKeys, row);
+	// A typed column copied from a submitted URL or place field is rebuilt
+	// when its stored bytes differ from what the submission leaves, even when
+	// the JSON already matched: a checked value replaces a legacy spelling, and
+	// an explicit clear empties a column whose JSON source was already gone
+	// (a member saved before the skin had a field for the column).
+	const rebuilt = deriveColumns(next, settleKeys, row);
 	for (const c of ['name', 'city'] as const) {
 		if (rebuilt[c] === (row[c] ?? null)) continue;
 		for (const k of promotedKeys(c, DEFAULT_FIELD_SCHEMA)) {
-			if (urlKeys.includes(k) && !changed.includes(k)) changed.push(k);
+			if (settleKeys.includes(k) && !changed.includes(k)) changed.push(k);
 		}
 	}
 	const placeBefore = row.place_id ?? null;
@@ -371,10 +378,23 @@ export async function updateMemberIn(client: Client, u: UpdateInput): Promise<nu
 		after: diff.after,
 		meta: {
 			...(diff.redacted.length ? { redacted: diff.redacted } : {}),
-			...(placeMoved ? { place: { before: placeBefore, after: u.placeId } } : {})
+			...(placeMoved
+				? { place: placeAudit(placeBefore, u.placeId ?? null, u.recordPrivateValues) }
+				: {})
 		}
 	});
 	return changed.length + (placeMoved ? 1 : 0);
+}
+
+// A GeoNames id names a town as exactly as its text does, so it is recorded
+// under the place field's visibility, reduced to set/empty by the same
+// diffFields auditDiff reduces the text with.
+function placeAudit(before: number | null, after: number | null, recordPrivateValues: boolean) {
+	const field = DEFAULT_FIELD_SCHEMA.find((f) => f.options === 'places');
+	if (field?.visibility === 'members' || recordPrivateValues) return { before, after };
+	const id = (v: number | null) => ({ place: v === null ? '' : String(v) });
+	const d = diffFields([{ name: 'place', private: true }], id(before), id(after), false);
+	return { before: d.before.place, after: d.after.place };
 }
 
 export type CreateInput = Common & {
@@ -862,8 +882,8 @@ export const unmanagedSql = (groupId: string, githubUserId: string, repo: string
 	   WHERE a.group_id = ${groupId} AND a.meta->>'githubUserId' = ${githubUserId}
 	     AND lower(a.meta->>'repo') = lower(${repo})
 	     AND a.action IN (${[...OWNERSHIP_EXITS, 'repo-access.invited', 'repo-access.revoked']
-				.map((x) => `'${x}'`)
-				.join(', ')})
+					.map((x) => `'${x}'`)
+					.join(', ')})
 	   ORDER BY a.id DESC LIMIT 1
 	), false)`;
 

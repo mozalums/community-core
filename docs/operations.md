@@ -75,7 +75,7 @@ dry run: nothing written; pass --apply to link the matched members
 - **ambiguous** means several places in that country share the name and none dominates: Cambridge, Massachusetts against Cambridge, Maryland. The member picks theirs on the edit form.
 - **unmatched** means no place in that country has the name: a typo, a neighborhood GeoNames files under its city, a region typed as a city, or a country left blank. Each is the member's own text and stays as it is; an admin or the member fixes it on the edit form, where the picker shows the candidates.
 
-With `--apply` it writes each group in one transaction, under the same group lock a profile save takes, and records one `location.backfill` audit row (category `content`) per group, `meta.linked` holding how many members it linked. A member saved between the dry run and the apply is left alone. If the audit row cannot be written the group's links roll back with it and the script exits non-zero.
+With `--apply` it writes each group in one transaction, under the same group lock a profile save takes, and records one `location.backfill` audit row (category `content`) per group, `meta.linked` holding how many members it linked. The plan is read before that lock, so the apply writes a link only where the member is still unlinked and still holds the city and country the link was decided on; a member a save linked, or moved to another city or country, between the dry run and the apply is skipped and not counted. A member whose save changed something else is linked as planned. If the audit row cannot be written the group's links roll back with it and the script exits non-zero.
 
 ## Backups
 

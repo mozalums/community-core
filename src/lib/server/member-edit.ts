@@ -31,7 +31,7 @@ import {
 import { USERNAME_CONTROL, checkUsername, spendUsernameChange } from '$lib/server/usernames';
 import { offeredSites, storedLinks, type LinkEntry, type SiteDef } from '$lib/links';
 import { query } from '$lib/server/postgres';
-import { findPlace, placeLabel, resolvePlaceText } from '$lib/server/geo/places';
+import { findPlace, placeLabel, resolvePlaceText, type Place } from '$lib/server/geo/places';
 import type { Member, MemberWithPrivate, Actor } from '$lib/server/members';
 import type { Group } from '$lib/server/groups';
 
@@ -148,26 +148,31 @@ export function readEditFields(member: MemberWithPrivate): EditField[] {
 	return editableFor()
 		.filter((f) => f.name !== derived)
 		.map((f) => ({
-		name: f.name,
-		label: f.label,
-		value: f.links ? '' : asText(ownValue(values, f.name)) || (ownValue(fallback, f.name) ?? ''),
-		multiline: f.multiline,
-		private: f.private,
-		bio: f.bio,
-		placeholder: f.placeholder,
-		options: f.options,
-		required: f.required,
-		url: f.url,
-		...(f.links
-			? { links: { sites: f.links, entries: storedLinks(ownValue(values, f.name)) } }
-			: {})
-	}));
+			name: f.name,
+			label: f.label,
+			value: f.links ? '' : asText(ownValue(values, f.name)) || (ownValue(fallback, f.name) ?? ''),
+			multiline: f.multiline,
+			private: f.private,
+			bio: f.bio,
+			placeholder: f.placeholder,
+			options: f.options,
+			required: f.required,
+			url: f.url,
+			...(f.links
+				? { links: { sites: f.links, entries: storedLinks(ownValue(values, f.name)) } }
+				: {})
+		}));
 }
 
 // The member's linked place as the picker shows it, or null. Its coordinates
 // stay on the server.
 export async function readPlace(memberId: string): Promise<{ id: number; label: string } | null> {
-	const { rows } = await query<{ id: number; name: string; admin1Name: string; countryName: string }>(
+	const { rows } = await query<{
+		id: number;
+		name: string;
+		admin1Name: string;
+		countryName: string;
+	}>(
 		`SELECT p.id, p.name, p.admin1_name AS "admin1Name", p.country_name AS "countryName"
 		   FROM member m JOIN geo_place p ON p.id = m.place_id
 		  WHERE m.id = $1`,
@@ -215,6 +220,10 @@ export type ProfileUpdate = {
 	// Set by saveMemberProfile: the place field whose text was saved as typed,
 	// matching no place.
 	unmatchedPlace?: string;
+	// Set by saveMemberProfile once a posted place id is found to name a
+	// place, so a save refused for another field hands the pick back as a pick
+	// rather than as its now ambiguous name.
+	pickedPlace?: { field: string; id: number; label: string };
 };
 
 // The form's controls as one patch: text fields, every affiliation checkbox
@@ -283,43 +292,50 @@ const LINK_CONTROL = /^([^:]+):(site|handle|links)$/;
 const PLACE_CONTROL = /^([^:]+):place$/;
 const PG_INT_MAX = 2_147_483_647;
 
-// Settles a posted place field into the update: the place's own name for the
-// text, its country for the country field, and the id to store. A posted id
-// must name a place; text with no id is linked only where resolvePlaceText
-// finds one place it can mean, and is otherwise kept as typed, unlinked, so a
-// member is never stopped from saving where they live. An empty field clears
-// the place and the country with it. Returns undefined when the form carried
-// no place field, which leaves member.place_id alone.
+// Settles a posted place field: the patch to write over the posted one (the
+// place's own name for the text, its country for the country field) and the
+// id to store. A posted id must name a place, whatever the text beside it
+// says, empty included; text with no id is linked only where
+// resolvePlaceText finds one place it can mean, and is otherwise kept as
+// typed, unlinked, so a member is never stopped from saving where they live.
+// An empty field with no id clears the place and the country with it. The
+// posted values in `u` stay as posted, for a refused save to echo. Returns
+// undefined when the form carried no place field, which leaves
+// member.place_id alone.
 async function settlePlace(
 	group: Pick<Group, 'id'>,
 	memberId: string,
 	u: ProfileUpdate
-): Promise<number | null | undefined> {
+): Promise<{ placeId: number | null; patch: Record<string, string> } | undefined> {
 	const pf = placeFields();
 	// A place control for any other field is a name no form renders: refused,
 	// as every unknown name is.
 	for (const k of Object.keys(u.places ?? {})) {
 		if (k !== pf?.place.name) throw new MemberWriteError(400, `unknown field "${k}:place"`);
 	}
-	if (!pf || !Object.hasOwn(u.updates, pf.place.name)) return undefined;
+	if (!pf) return undefined;
 	const key = pf.place.name;
-	const text = u.updates[key].trim();
-	const setCountry = (v: string) => {
-		if (pf.country) u.updates[pf.country.name] = v;
-	};
-	if (!text) {
-		setCountry('');
-		return null;
-	}
 	const db = { query };
 	const posted = u.places && Object.hasOwn(u.places, key) ? u.places[key].trim() : '';
-	let place = null;
+	let place: Place | null = null;
 	if (posted) {
 		const id = /^[1-9]\d{0,9}$/.test(posted) ? Number(posted) : 0;
 		place = id && id <= PG_INT_MAX ? await findPlace(db, id) : null;
 		if (!place) {
 			throw new MemberWriteError(400, `${pf.place.label}: not a place on the list`, key);
 		}
+	}
+	if (!Object.hasOwn(u.updates, key)) return undefined;
+	const text = u.updates[key].trim();
+	const patch: Record<string, string> = {};
+	const setCountry = (v: string) => {
+		if (pf.country) patch[pf.country.name] = v;
+	};
+	if (place) {
+		u.pickedPlace = { field: key, id: place.id, label: placeLabel(place) };
+	} else if (!text) {
+		setCountry('');
+		return { placeId: null, patch };
 	} else {
 		const { rows } = await query<{
 			place_id: number | null;
@@ -343,11 +359,11 @@ async function settlePlace(
 	}
 	if (!place) {
 		u.unmatchedPlace = key;
-		return null;
+		return { placeId: null, patch };
 	}
-	u.updates[key] = place.name;
+	patch[key] = place.name;
 	setCountry(place.countryName);
-	return place.id;
+	return { placeId: place.id, patch };
 }
 
 // A row with neither a site nor a value is a blank row the member left, and
@@ -410,7 +426,7 @@ export async function saveMemberProfile(
 	authority: Authority,
 	username?: string
 ): Promise<number> {
-	const placeId = await settlePlace(group, member.id, u);
+	const settled = await settlePlace(group, member.id, u);
 	let next: string | null = null;
 	if (username?.trim()) {
 		const v = checkUsername(username);
@@ -426,26 +442,33 @@ export async function saveMemberProfile(
 			USERNAME_CONTROL
 		);
 	}
-	return updateMember(group, member.id, profilePatch(u), actor, authority, {
-		placeId,
-		also:
-			username === undefined
-				? undefined
-				: async (client) => {
-						const changed = await setUsernameIn(client, {
-							group,
-							memberId: member.id,
-							next,
-							field: USERNAME_CONTROL,
-							actor
-						});
-						if (changed && spent === 'unchanged') {
-							throw new MemberWriteError(
-								409,
-								'Username: changed by another save meanwhile; try again',
-								USERNAME_CONTROL
-							);
+	return updateMember(
+		group,
+		member.id,
+		Object.assign(profilePatch(u), settled?.patch),
+		actor,
+		authority,
+		{
+			placeId: settled?.placeId,
+			also:
+				username === undefined
+					? undefined
+					: async (client) => {
+							const changed = await setUsernameIn(client, {
+								group,
+								memberId: member.id,
+								next,
+								field: USERNAME_CONTROL,
+								actor
+							});
+							if (changed && spent === 'unchanged') {
+								throw new MemberWriteError(
+									409,
+									'Username: changed by another save meanwhile; try again',
+									USERNAME_CONTROL
+								);
+							}
 						}
-					}
-	});
+		}
+	);
 }

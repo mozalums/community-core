@@ -281,3 +281,54 @@ test('F7 R6: an audit failure rolls the group’s links back', opts, () =>
 		assert.deepEqual(await backfillAudits(c), []);
 	})
 );
+
+test('review R5: a CSV country change resolves the unchanged city against its new country', opts, () =>
+  geo.run(async c => {
+    const id = await member(c, 'Paris', 'France', PARIS_FR);
+    const { rows: [row] } = await c.query('SELECT email::text FROM member WHERE id = $1', [id]);
+    const out = await runImport(c, GROUP, ACTOR, {
+      text: 'Email,Name,City,Country\r\n' + row.email + ',Ada,Paris,United States\r\n',
+      mode: 'merge', apply: true, confirmRemovals: null, recordPrivateValues: false
+    });
+    assert.ok(out.ok, JSON.stringify(out));
+    assert.deepEqual(await stored(c, id), { city: 'Paris', country: 'United States', place_id: 4717560 });
+  })
+);
+
+test('review R5: clearing a legacy column clears the city even when its JSON field is absent', opts, () =>
+  geo.run(async c => {
+    const id = await member(c, 'Toronto', 'Canada', TORONTO);
+    await c.query("UPDATE member SET data = data - 'city' WHERE id = $1", [id]);
+    await save(id, '');
+    assert.deepEqual(await stored(c, id), { city: null, country: null, place_id: null });
+  })
+);
+
+test('review R5: a nonexistent posted place id is refused even beside empty text', opts, () =>
+  geo.run(async c => {
+    const id = await member(c, 'Toronto', 'Canada', TORONTO);
+    await assert.rejects(save(id, '', '999999999'),
+      (e: unknown) => e instanceof MemberWriteError && e.status === 400);
+    assert.deepEqual(await stored(c, id), { city: 'Toronto', country: 'Canada', place_id: TORONTO });
+  })
+);
+
+test('review R6: a changed unlinked city cannot receive the stale backfill plan', opts, () =>
+  geo.run(async c => {
+    const id = await member(c, 'Toronto', 'Canada');
+    const plan = await planBackfill(c, { countryKey: 'country', group: GROUP.slug });
+    await save(id, 'Atlantis');
+    assert.equal((await stored(c, id)).place_id, null);
+    await applyBackfill(poolOn(c), plan);
+    assert.deepEqual(await stored(c, id), { city: 'Atlantis', country: 'Canada', place_id: null });
+  })
+);
+
+test('review R4: a ligature and its folded text return the same fixture places', opts, () =>
+  geo.run(async c => {
+    const { searchPlaces } = await import('./places');
+    const ascii = await searchPlaces(c, 'ae');
+    assert.ok(ascii.some(p => p.id === NYC), 'Aebura is a real NYC alternate in the fixture');
+    assert.deepEqual(await searchPlaces(c, 'æ'), ascii);
+  })
+);

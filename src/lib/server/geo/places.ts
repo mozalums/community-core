@@ -141,6 +141,39 @@ export async function loadGeoSnapshot(
 
 // What the picker may send: two characters once folded, or nothing is asked.
 export const MIN_QUERY = 2;
+
+// Every code point whose fold (foldSql on that one character) is not one
+// character long, by folded length, as hex code points and ranges: combining
+// marks fold to nothing, ligatures and symbols to several letters. It is the
+// unaccent dictionary's rules on the pinned Postgres image, read off the
+// database rather than retyped, and places.pg.test.ts fails when the two
+// disagree. Every rule's source is one character, so a folded string's length
+// is the sum of its characters' lengths once composed.
+const FOLD_LENGTH_RULES = [
+	'0:300-362,20dd-20e0,20e2-20e4',
+	'2:ab,bb,c6,de-df,e6,fe,132-133,149,152-153,195,1a2-1a3,1c4-1cc,1f1-1f3,1f6,238-239,276,2a3,2a5-2a6,2aa-2ab,1d01,1d6b,1d7a,1e9e,1efa-1efb,2016,201e,2025,203c,2047-2049,20a0,20a2,20a4,20b9-20ba,2103,2109,2116,211e,2161,2163,2165,2168,216a,2171,2173,2175,2178,217a,2225,226a-226b,2488-2490,2985-2986,2a75,300a-300b,3372-3373,3375-3377,337a,3380-3381,3383-3387,338a-338b,338e-3390,3399-339a,339c-339e,33a9,33b0-33b1,33b3-33b5,33b7-33bb,33bd-33bf,33c3-33c5,33c8-33d1,33d3-33d4,33d7,33da-33dd,a732-a73d,a74e-a74f,a760-a761,a764-a767,fb00-fb02,fb05-fb06,fe30,fe3d-fe3e,ff5f-ff60,ffe9,ffeb,1f100-1f10a',
+	'3:a9,ae,b1,2026,20a3,20a7,2100-2101,2105-2106,2117,2121,213b,215f,2162,2166,216b,2172,2176,217b,2474-247c,2491-24b5,2a74,2a76,3371,3374,3388,3391-3394,33a7,33aa-33ad,33c7,33d2,33d5-33d6,33d9,33de-33df,fb03-fb04,fe19,1f110-1f129',
+	'4:bc-be,2150-2151,2153-215e,2167,2177,2189,247d-2487,3389,33c2,33c6,33d8',
+	'5:2152,33ae'
+];
+
+export const FOLDED_LENGTH: ReadonlyMap<number, number> = new Map(
+	FOLD_LENGTH_RULES.flatMap((rule) => {
+		const [n, ranges] = rule.split(':');
+		return ranges.split(',').flatMap((r) => {
+			const [lo, hi = lo] = r.split('-').map((h) => parseInt(h, 16));
+			return Array.from({ length: hi - lo + 1 }, (_, i) => [lo + i, Number(n)] as const);
+		});
+	})
+);
+
+// The length foldSql would give `text`, without asking the database, so a
+// query too short to search is turned away before any SQL runs.
+export function foldedLength(text: string): number {
+	let n = 0;
+	for (const ch of text.normalize('NFC')) n += FOLDED_LENGTH.get(ch.codePointAt(0)!) ?? 1;
+	return n;
+}
 export const MAX_RESULTS = 10;
 
 const likePrefix = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`) + '%';
@@ -153,7 +186,7 @@ export async function searchPlaces(
 	q: string
 ): Promise<{ id: number; label: string }[]> {
 	const text = q.normalize('NFC').trim();
-	if ([...text].length < MIN_QUERY) return [];
+	if (foldedLength(text) < MIN_QUERY) return [];
 	const folded = await rowsOf<{ f: string }>(client, `SELECT ${foldSql('$1')} AS f`, [text]);
 	const f = folded[0].f;
 	if ([...f].length < MIN_QUERY) return [];

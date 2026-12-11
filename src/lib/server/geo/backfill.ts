@@ -27,6 +27,8 @@ export type BackfillCity = {
 };
 
 export type BackfillPlan = {
+	// The countries field the plan read; applyBackfill reads it again.
+	countryKey: string | undefined;
 	cities: BackfillCity[];
 	counts: Record<BackfillOutcome, number>;
 };
@@ -91,26 +93,44 @@ export async function planBackfill(
 		Object.assign(c, decide(await placesNamed(client, c.city), c.country));
 		counts[c.outcome] += c.memberIds.length;
 	}
-	return { cities: [...byCity.values()], counts };
+	return { countryKey: opts.countryKey, cities: [...byCity.values()], counts };
 }
 
 const ACTOR = { actorSubject: 'cli:geo-backfill', actorEmail: null };
 
 // Writes the plan's matches: one transaction per group, under the group lock a
-// profile save takes, with one audit row naming how many members it linked. A
-// member linked meanwhile, by a save or another run, is left as it is and not
-// counted. An audit failure rolls its group back. Returns members linked.
+// profile save takes, with one audit row naming how many members it linked.
+// The plan was read before that lock, so each link is written only where the
+// member is still unlinked and still holds the city and country it was
+// decided on; a member a save linked or relocated meanwhile is left as it is
+// and not counted. An audit failure rolls its group back. Returns members
+// linked.
 export async function applyBackfill(
 	pool: { connect(): Promise<Queryable & { release(): void }> },
 	plan: BackfillPlan
 ): Promise<number> {
-	const groups = new Map<string, { slug: string; ids: string[]; places: number[] }>();
+	type Batch = {
+		slug: string;
+		ids: string[];
+		places: number[];
+		cities: string[];
+		countries: string[];
+	};
+	const groups = new Map<string, Batch>();
 	for (const c of plan.cities) {
 		if (c.outcome !== 'matched' || c.placeId === null) continue;
-		const g = groups.get(c.groupId) ?? { slug: c.groupSlug, ids: [], places: [] };
+		const g = groups.get(c.groupId) ?? {
+			slug: c.groupSlug,
+			ids: [],
+			places: [],
+			cities: [],
+			countries: []
+		};
 		for (const id of c.memberIds) {
 			g.ids.push(id);
 			g.places.push(c.placeId);
+			g.cities.push(c.city);
+			g.countries.push(c.country);
 		}
 		groups.set(c.groupId, g);
 	}
@@ -120,11 +140,16 @@ export async function applyBackfill(
 		try {
 			await client.query('BEGIN');
 			await client.query(GROUP_LOCK_SQL, [groupId]);
+			// The same city and country expressions planBackfill grouped on.
 			const { rowCount } = await client.query(
 				`UPDATE member m SET place_id = v.place_id
-				   FROM unnest($2::uuid[], $3::int[]) AS v(id, place_id)
-				  WHERE m.group_id = $1 AND m.id = v.id AND m.place_id IS NULL`,
-				[groupId, g.ids, g.places]
+				   FROM unnest($2::uuid[], $3::int[], $4::text[], $5::text[]) AS v(id, place_id, city, country)
+				  WHERE m.group_id = $1 AND m.id = v.id AND m.place_id IS NULL
+				    AND trim(coalesce(m.city, '')) = v.city
+				    AND ($6::text IS NULL
+				         OR trim(coalesce(m.data ->> $6::text, m.private_data ->> $6::text, '')) = v.country)
+				    AND EXISTS (SELECT 1 FROM geo_place p WHERE p.id = v.place_id)`,
+				[groupId, g.ids, g.places, g.cities, g.countries, plan.countryKey ?? null]
 			);
 			const linked = rowCount ?? 0;
 			await auditIn(client, {

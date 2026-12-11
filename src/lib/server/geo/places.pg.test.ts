@@ -4,7 +4,7 @@ import { after, before, test } from 'node:test';
 import pg from 'pg';
 import { migrate } from '../migrations';
 import { fixtureSnapshot, geoFixture } from './geo-fixture';
-import { loadGeoSnapshot, resolvePlaceText, searchPlaces } from './places';
+import { FOLDED_LENGTH, foldSql, loadGeoSnapshot, resolvePlaceText, searchPlaces } from './places';
 import { parseSnapshot } from './snapshot';
 
 // The place tables against a real Postgres: every test but the last runs on the
@@ -175,4 +175,21 @@ test(
 			const kept = await resolvePlaceText(c, 'Paris', { currentPlaceId: PARIS_TX });
 			assert.equal(kept?.id, PARIS_TX, 'the member’s current place wins while the text names it');
 		})
+);
+
+test('F7 R4: the short-query gate folds every code point to the length Postgres does', opts, () =>
+	geo.run(async (c) => {
+		const { rows } = await c.query<{ cp: number; n: number }>(
+			`SELECT cp, char_length(${foldSql('chr(cp)')}) AS n
+			   FROM generate_series(1, 1114111) cp
+			  WHERE cp NOT BETWEEN 55296 AND 57343
+			    AND char_length(${foldSql('chr(cp)')}) <> 1
+			    AND normalize(chr(cp), NFC) = chr(cp)`
+		);
+		const fromDb = new Map(rows.map((r) => [r.cp, r.n]));
+		const composed = [...FOLDED_LENGTH].filter(
+			([cp]) => String.fromCodePoint(cp).normalize('NFC') === String.fromCodePoint(cp)
+		);
+		assert.deepEqual(new Map(composed), fromDb);
+	})
 );

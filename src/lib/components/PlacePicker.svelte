@@ -5,9 +5,13 @@
      mounted, a pick posts its id in a hidden `<name>:place` input beside the
      visible label; typing clears it, so text the member edited is never saved
      under a place they did not choose. Unlike Combobox, Escape and leaving the
-     box keep what was typed: a town missing from the list is still an answer. -->
+     box keep what was typed: a town missing from the list is still an answer.
+     Suggestions belong to the text and the member they were asked for: an
+     edit, a pick, Escape, leaving the box or new props from the page drop them
+     and ignore any answer still in flight, so none can be picked for text it
+     was not asked about. -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 
 	type Place = { id: number; label: string };
 
@@ -47,14 +51,30 @@
 	// Answers can arrive out of order; only the latest request's is shown.
 	let asked = 0;
 
-	onMount(() => {
-		// What the plain input holds, in case the member typed before hydration.
-		const typed = fallback?.value ?? value;
-		chosen = place && typed === value ? place.id : null;
-		text = chosen !== null && place ? place.label : typed;
-		enhanced = true;
-		return () => clearTimeout(timer);
+	// The props this picker last took its text and pick from. The page can
+	// hand a mounted picker another member's city, or the same one again in a
+	// new object; only a different value resets what the member is editing.
+	let context: string | undefined;
+
+	$effect(() => {
+		const v = value;
+		const p = place;
+		const key = JSON.stringify([v, p?.id ?? null, p?.label ?? null]);
+		untrack(() => {
+			if (key === context) return;
+			const first = context === undefined;
+			context = key;
+			retire();
+			// On mount, what the plain input holds, in case the member typed
+			// before hydration.
+			const typed = first ? (fallback?.value ?? v) : v;
+			chosen = p && typed === v ? p.id : null;
+			text = chosen !== null && p ? p.label : typed;
+			enhanced = true;
+		});
 	});
+
+	onMount(() => () => clearTimeout(timer));
 
 	const listId = $derived(`${id}-list`);
 	const optId = (i: number) => `${id}-opt-${i}`;
@@ -76,32 +96,31 @@
 		active = found.length ? 0 : -1;
 	}
 
+	// Drops the suggestions, the pending lookup and any answer in flight.
+	function retire() {
+		asked++;
+		clearTimeout(timer);
+		timer = undefined;
+		results = [];
+		open = false;
+		active = -1;
+	}
+
 	function oninput(e: Event & { currentTarget: HTMLInputElement }) {
 		text = e.currentTarget.value;
 		chosen = null;
-		clearTimeout(timer);
+		retire();
 		const q = text.trim();
-		if (!q) {
-			asked++;
-			results = [];
-			open = false;
-			active = -1;
-			return;
-		}
-		timer = setTimeout(() => lookup(q), DEBOUNCE_MS);
+		if (q) timer = setTimeout(() => lookup(q), DEBOUNCE_MS);
 	}
 
 	function pick(p: Place) {
 		chosen = p.id;
 		text = p.label;
-		open = false;
-		active = -1;
+		retire();
 	}
 
-	function close() {
-		open = false;
-		active = -1;
-	}
+	const close = retire;
 
 	function onkeydown(e: KeyboardEvent) {
 		const last = results.length - 1;

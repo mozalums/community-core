@@ -191,6 +191,8 @@ export const actions: Actions = {
 			values: formEcho(u),
 			links: linksEcho(u),
 			choices: choiceEcho(u),
+			// A place pick the save checked before it was refused, by id.
+			...(u.pickedPlace ? { place: u.pickedPlace } : {}),
 			...(username === undefined ? {} : { username })
 		});
 		if (username !== undefined && !canEditMember(member, locals.user ?? null, false)) {

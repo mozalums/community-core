@@ -951,9 +951,10 @@ test('R7: no application test selects a skin, by environment, by directory or by
 	}
 	// A test that needs a role the default skin leaves out replaces the field
 	// schema with a list from the one fixture module, and nothing else about
-	// the skin. The one change it may make inline is one key's visibility or
-	// exact filter, so a case reads as a fixture list with one field taken out
-	// of view or made a filter, and the fixture still validates the result.
+	// the skin. The one change it may make inline is the visibility or exact
+	// filter of one key, or of every field drawing on an option set, so a case
+	// reads as a fixture list with fields taken out of view or made a filter,
+	// and the fixture still validates the result.
 	const mocksSchema = tests.filter((p) => /mock\.module\([^)]*field-schema/.test(read(p)));
 	const inSrc = mocksSchema.filter((p) => p.startsWith('src/'));
 	assert.ok(inSrc.length >= 14, 'the tests on another field set were not found');
@@ -964,7 +965,7 @@ test('R7: no application test selects a skin, by environment, by directory or by
 	for (const p of inSrc) {
 		assert.match(
 			read(p),
-			/^mock\.module\('\$lib\/server\/field-schema', \{\s*namedExports: fieldSchemaWith\([A-Z0-9_]+_FIELDS(\.map\(\(f\) =>\s*f\.key === '[A-Za-z0-9]+' \? \{ \.\.\.f, (visibility: '(private|admin)' as const|filter: 'exact'( as const)?) \} : f\s*\))?\)\s*\}\);$/m,
+			/^mock\.module\('\$lib\/server\/field-schema', \{\s*namedExports: fieldSchemaWith\([A-Z0-9_]+_FIELDS(\.map\(\(?f\)? =>\s*(f\.key === '[A-Za-z0-9]+'|f\.options) \? \{ \.\.\.f, (visibility: '(private|admin)' as const|filter: 'exact'( as const)?) \} : f\s*\))?\)\s*\}\);$/m,
 			`${p} replaces the field schema with something other than a field list`
 		);
 	}

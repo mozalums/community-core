@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import CopyButton from '$lib/components/CopyButton.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import type { PageData, ActionData } from './$types';
@@ -64,8 +65,15 @@
 				>
 					<div class="flex items-start justify-between gap-4">
 						<div class="min-w-0">
-							<p class="font-medium">{r.name || r.email || 'Unnamed request'}</p>
-							{#if r.email}<p class="text-sm text-gray-500 dark:text-neutral-400">{r.email}</p>{/if}
+							<p class="font-medium">
+								{r.name || r.email || 'Unnamed request'}{#if r.name}<CopyButton
+										text={r.name}
+										label="Copy name"
+									/>{/if}
+							</p>
+							{#if r.email}<p class="text-sm text-gray-500 dark:text-neutral-400">
+									{r.email}<CopyButton text={r.email} label="Copy email" />
+								</p>{/if}
 						</div>
 						<div class="flex shrink-0 gap-2">
 							<form method="POST" action="?/approve" use:enhance={track(`approve:${r.id}`)}>

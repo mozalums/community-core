@@ -807,6 +807,39 @@ test('R6: an option list or required on a field whose control cannot honor it is
 	);
 });
 
+test('F7 R3: a skin has at most one places field, and never one beside a cities field', () => {
+	const NAME = FIELD('name', ', role: name, column: name');
+	const issues = (yaml: string) => refusal(() => parseSkin(yaml, 'bad.yaml')).issues;
+	assert.ok(parseSkin(withFields(NAME, FIELD('home', ', options: places')), 'skin.yaml'));
+	assert.ok(
+		parseSkin(
+			withFields(NAME, FIELD('land', ', options: countries'), FIELD('town', ', options: places')),
+			'skin.yaml'
+		)
+	);
+	const beside = issues(
+		withFields(
+			NAME,
+			FIELD('land', ', options: countries'),
+			FIELD('town', ', options: places'),
+			FIELD('burg', ', options: cities')
+		)
+	);
+	assert.deepEqual(
+		beside.map((i) => i.path),
+		['fields[3].options']
+	);
+	assert.match(beside[0].found, /field "burg" beside "places" on field "town"/);
+	assert.match(beside[0].expected, /"town".*"burg"/);
+	const twice = issues(
+		withFields(NAME, FIELD('town', ', options: places'), FIELD('home', ', options: places'))
+	);
+	assert.deepEqual(
+		twice.map((i) => [i.path, i.found]),
+		[['fields[2].options', 'a second "places" field (first at fields[1])']]
+	);
+});
+
 test('R6: the default skin declares the controls its editor had, and its phone stays optional', () => {
 	const controls = Object.fromEntries(
 		loadSkinDir(DEFAULT)
@@ -815,7 +848,7 @@ test('R6: the default skin declares the controls its editor had, and its phone s
 	);
 	assert.deepEqual(controls, {
 		country: ['countries', true],
-		city: ['cities', null]
+		city: ['places', null]
 	});
 });
 
@@ -892,9 +925,10 @@ const SKIN_SUBJECT: Record<string, string> = {
 // default skin by name, which selects nothing the package command does not.
 // Only that one literal is set aside; any other selection in them still counts.
 const DEFAULT_SKIN_CHILD = new Set([
-	'src/lib/server/repo-access-db-isolation.review-probe.test.ts'
+	'src/lib/server/repo-access-db-isolation.review-probe.test.ts',
+	'src/lib/server/geo/f7-round2-backfill.pg.test.ts'
 ]);
-const DEFAULT_SKIN_FOR_CHILD = /SKIN_DIR: 'skin\/default'/g;
+const DEFAULT_SKIN_FOR_CHILD = /SKIN_DIR: ?'skin\/default'/g;
 
 test('R7: no application test selects a skin, by environment, by directory or by reading another skin as data', () => {
 	const all = testFiles();
@@ -936,9 +970,10 @@ test('R7: no application test selects a skin, by environment, by directory or by
 	}
 	// A test that needs a role the default skin leaves out replaces the field
 	// schema with a list from the one fixture module, and nothing else about
-	// the skin. The one change it may make inline is one key's visibility or
-	// exact filter, so a case reads as a fixture list with one field taken out
-	// of view or made a filter, and the fixture still validates the result.
+	// the skin. The one change it may make inline is the visibility or exact
+	// filter of one key, or of every field drawing on an option set, so a case
+	// reads as a fixture list with fields taken out of view or made a filter,
+	// and the fixture still validates the result.
 	const mocksSchema = tests.filter((p) => /mock\.module\([^)]*field-schema/.test(read(p)));
 	const inSrc = mocksSchema.filter((p) => p.startsWith('src/'));
 	assert.ok(inSrc.length >= 14, 'the tests on another field set were not found');
@@ -949,7 +984,7 @@ test('R7: no application test selects a skin, by environment, by directory or by
 	for (const p of inSrc) {
 		assert.match(
 			read(p),
-			/^mock\.module\('\$lib\/server\/field-schema', \{\s*namedExports: fieldSchemaWith\([A-Z0-9_]+_FIELDS(\.map\(\(f\) =>\s*f\.key === '[A-Za-z0-9]+' \? \{ \.\.\.f, (visibility: '(private|admin)' as const|filter: 'exact'( as const)?) \} : f\s*\))?\)\s*\}\);$/m,
+			/^mock\.module\('\$lib\/server\/field-schema', \{\s*namedExports: fieldSchemaWith\([A-Z0-9_]+_FIELDS(\.map\(\(?f\)? =>\s*(f\.key === '[A-Za-z0-9]+'|f\.options) \? \{ \.\.\.f, (visibility: '(private|admin)' as const|filter: 'exact'( as const)?) \} : f\s*\))?\)\s*\}\);$/m,
 			`${p} replaces the field schema with something other than a field list`
 		);
 	}

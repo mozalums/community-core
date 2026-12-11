@@ -237,7 +237,9 @@ function valueFor(f: FieldDef, p: Persona, chosenCountry: string): string | bool
 	switch (f.options) {
 		case 'countries':
 			return chosenCountry;
+		// A seeded place is its text alone; `pnpm geo:backfill` links it.
 		case 'cities':
+		case 'places':
 			return CITIES_BY_COUNTRY[chosenCountry]?.[0] ?? 'Toronto';
 		case 'years':
 			return pick(YEARS, '2015');

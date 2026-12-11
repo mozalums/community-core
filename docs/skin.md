@@ -104,7 +104,7 @@ The following table lists every key in the order the schema declares it. A requi
 | `fields[].role`              | one of `name`, `givenName`, `familyName`, `email`, `handle`, `bio`, `tenureStart`, `tenureEnd`, `affiliation`, `affiliationOther`, `publicProfile`, `avatar`, `retired` | no       | none                 | `role: name`                                           |
 | `fields[].column`            | one of `email`, `name`, `city`                                                                                                                                          | no       | none                 | `column: name`                                         |
 | `fields[].placeholder`       | string                                                                                                                                                                  | no       | none                 | `placeholder: e.g. Lisbon`                             |
-| `fields[].options`           | one of `countries`, `cities`, `years`, `sizes`, `dialingCodes`                                                                                                          | no       | none                 | `options: countries`                                   |
+| `fields[].options`           | one of `countries`, `cities`, `places`, `years`, `sizes`, `dialingCodes`                                                                                                | no       | none                 | `options: countries`                                   |
 | `fields[].required`          | boolean                                                                                                                                                                 | no       | none                 | `required: true`                                       |
 | `fields[].filter`            | one of `exact`                                                                                                                                                          | no       | none                 | `filter: exact`                                        |
 | `fields[].sites`             | list of strings                                                                                                                                                         | no       | none                 | `sites: [linkedin, github]`                            |
@@ -333,7 +333,7 @@ Every skin's `static` must also hold `favicon.ico` and `apple-touch-icon.png`, w
 - **`role`** is how the platform finds a field without knowing its key.
 - **`column`** copies the field into a typed column of the member row, used for sorting and search. Fields that share a column are joined with a space, in list order.
 - **`placeholder`** is the hint shown in an empty form control. On the field with the role `affiliationOther` it is also the hint in the membership request form's "Other" box.
-- **`options`** turns the field's control in the profile edit form into a select over one of the built-in lists. See [Option lists](#option-lists).
+- **`options`** turns the field's control in the profile edit form into a select over one of the built-in lists, or, for `places`, a type-ahead over a worldwide list of places. See [Option lists](#option-lists).
 - **`required`** set to `true` makes the profile edit form refuse an empty answer and marks the label with an asterisk. Absent or `false`, the field is optional.
 - **`filter`** set to `exact` makes the field a directory filter: `/members?<key>=<value>` lists the members whose stored value for that field equals the value, and the profile links the field's value to that filter instead of to a free-text search. See [Field filters](#field-filters).
 
@@ -341,23 +341,49 @@ A field's key never decides its control. A field keyed `startYear` or `country` 
 
 ### Option lists
 
-| `options`      | The select offers                                                |
-| -------------- | ---------------------------------------------------------------- |
-| `countries`    | A list of countries.                                             |
-| `cities`       | The major cities of the country chosen in the `countries` field. |
-| `years`        | The years 1994 to 2100.                                          |
-| `sizes`        | Garment sizes, `XXS` to `XXXXXL`.                                |
-| `dialingCodes` | International dialing codes, shown with their country.           |
+| `options`      | The control offers                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------ |
+| `countries`    | A list of countries.                                                                       |
+| `cities`       | The major cities of the country chosen in the `countries` field.                           |
+| `places`       | A type-ahead over every place of 500 people or more, from GeoNames. See [Places](#places). |
+| `years`        | The years 1994 to 2100.                                                                    |
+| `sizes`        | Garment sizes, `XXS` to `XXXXXL`.                                                          |
+| `dialingCodes` | International dialing codes, shown with their country.                                     |
 
 A stored value that is not in its list stays selectable, so opening and saving a profile never drops it. The server stores whatever a select posts and doesn't check it against the list.
 
-The loader refuses `options` on a field with no single-line control: a `longtext`, `list`, or `checkbox` field, and a field with the role `bio`, `email`, `affiliationOther`, `avatar`, or `retired`. It refuses `required` on a `checkbox` field and on the roles `email`, `affiliationOther`, `avatar`, and `retired`. A skin has at most one `countries` field and at most one `cities` field, and a `cities` field needs a `countries` field.
+The loader refuses `options` on a field with no single-line control: a `longtext`, `list`, or `checkbox` field, and a field with the role `bio`, `email`, `affiliationOther`, `avatar`, or `retired`. It refuses `required` on a `checkbox` field and on the roles `email`, `affiliationOther`, `avatar`, and `retired`. A skin has at most one `countries` field, at most one `cities` field and at most one `places` field, and a `cities` field needs a `countries` field.
+
+#### Places
+
+A field with `options: places` is where the member says where they live, picked from the GeoNames gazetteer that ships with core. The member types and picks a place; the server stores the place's name in the field (and in the `city` column, where the field names it) and the place's id on the member row. [Place picker](features.md#place-picker) describes what the member sees.
+
+In a skin with a `places` field, the `countries` field is derived: the edit form shows no control for it, and every save that sets the place writes the place's country name into it. The value is stored as it always was, so country filter links, the CSV export and search over the country keep working. A save whose text matches no place leaves the country as it was. A `countries` field is optional beside `places`; without one, the place carries no country into the profile.
+
+The loader refuses a skin with both a `places` field and a `cities` field, and names both fields: each would write the city, and they disagree about where the country comes from. A skin that keeps `countries` plus `cities` and no `places` renders, saves and filters as it did before `places` existed.
+
+```yaml
+fields:
+  - key: country
+    label: Country
+    type: text
+    visibility: members
+    options: countries
+    filter: exact
+  - key: city
+    label: City
+    type: text
+    visibility: members
+    column: city
+    options: places
+    filter: exact
+```
 
 ### Field filters
 
 A field with `filter: exact` answers "who holds this value in this field", where a free-text search answers "who mentions these words anywhere". The match is the whole stored value, case-insensitive after NFKC normalization and trimming, so `?country=United` finds nobody whose country is `United States`, and `%` and `_` match only themselves. A blank stored value matches no filter. See [Member directory](features.md#member-directory) for how filters combine with `q`.
 
-On a profile, the value of a filtered field links to `/members?<key>=<value>`. A field with `options: cities` also carries the value of the `options: countries` field when that field filters and the profile has one, so `?city=Portland&country=United%20States` does not merge two cities that share a name.
+On a profile, the value of a filtered field links to `/members?<key>=<value>`. A field with `options: cities` or `options: places` also carries the value of the `options: countries` field when that field filters and the profile has one, so `?city=Portland&country=United%20States` does not merge two cities that share a name.
 
 The loader refuses `filter` on a field whose `visibility` is `private`, because the result count would read the hidden value back out, and on a `longtext`, `list`, `url`, `email`, `checkbox` or `links` field, which the profile shows as no single value. Core names no field key: which fields filter is this key and nothing else.
 

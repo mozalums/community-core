@@ -23,7 +23,9 @@
 		"seed": "tsx --env-file=.env scripts/seed.ts",
 		"export-members": "tsx --env-file=.env scripts/export-members.ts",
 		"import-members": "tsx --env-file=.env scripts/import-members.ts",
-		"report-bad-profile-urls": "tsx --env-file=.env scripts/report-bad-profile-urls.ts"
+		"report-bad-profile-urls": "tsx --env-file=.env scripts/report-bad-profile-urls.ts",
+		"geo:snapshot": "tsx scripts/geonames-snapshot.ts",
+		"geo:backfill": "tsx --env-file=.env scripts/geonames-backfill.ts"
 	},
 	"devDependencies": {
 		"@fortawesome/fontawesome-free": "7.3.1",

@@ -292,3 +292,16 @@ export const FILTER_SEARCH_FIELDS: readonly SkinField[] = [
 	),
 	{ key: 'town', label: 'Other place', type: 'text', visibility: 'members' }
 ];
+
+// A city on the `places` gazetteer beside the country it derives, under keys
+// other than the default skin's, so nothing reaches the editor by its key.
+export const PLACES_FIELDS: readonly SkinField[] = [
+	{ key: 'fullName', label: 'Name', type: 'text', visibility: 'members', role: 'name', column: 'name' },
+	plain('land', { label: 'Country', options: 'countries', required: true }),
+	plain('town', { label: 'Town', column: 'city', options: 'places' })
+];
+
+export const BACKFILL_FIELDS: readonly SkinField[] = FILTER_SEARCH_FIELDS.map((f) =>
+  f.key === 'country' ? { ...f, options: 'countries' } :
+  f.key === 'city' ? { ...f, options: 'cities' } : f
+);

@@ -57,6 +57,9 @@ WORKDIR /app
 COPY --from=prod_deps /app/node_modules/ node_modules/
 COPY --from=build /app/build/ build/
 COPY --from=build /app/skin/ skin/
+# The place gazetteer a geo migration loads. ensureSchema applies a pending
+# migration at boot, and the bundle in build/ cannot carry an 8 MB data file.
+COPY --from=build /app/src/lib/server/geo/places.tsv.gz src/lib/server/geo/places.tsv.gz
 COPY package.json ./
 USER node
 EXPOSE 5880

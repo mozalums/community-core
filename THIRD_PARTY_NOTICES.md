@@ -1,6 +1,6 @@
 # Third-party notices
 
-This repository redistributes the following third-party code. Each entry names the files it covers and carries the license notice the upstream project requires.
+This repository redistributes the following third-party code and data. Each entry names the files it covers and carries the license notice the upstream project requires.
 
 Typefaces a skin ships carry their license beside the font files in that skin's `static/` directory, so the license travels with every build that serves them.
 
@@ -130,3 +130,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## GeoNames
+
+`src/lib/server/geo/places.tsv.gz` is a trimmed copy of the [GeoNames](https://www.geonames.org/) gazetteer, and `src/lib/server/geo/places.fixture.tsv` holds 38 of its rows for the tests. The copy covers every place in the `cities500` dump (each place of 500 people or more), with each place's GeoNames id, name, ASCII name, Latin-script alternate names, country code, latitude, longitude and population, and the country and first-level region names from `countryInfo.txt` and `admin1CodesASCII.txt`, as downloaded from [download.geonames.org/export/dump](https://download.geonames.org/export/dump/) on the date the file's first line names. `pnpm geo:snapshot` writes it; nothing else is changed.
+
+The data is by GeoNames ([geonames.org](https://www.geonames.org/)) and licensed under [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/). The profile form's place picker credits it with a "Places: GeoNames" link beside the field.

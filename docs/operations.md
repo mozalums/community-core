@@ -11,6 +11,7 @@ deploy/run.sh export-members example > roster.csv
 deploy/run.sh import-members example - < roster.csv
 deploy/run.sh prune-audit
 deploy/run.sh change-member-email old@example.org new@example.org
+deploy/run.sh geonames-backfill
 deploy/run.sh --help          # the list, read off scripts/
 ```
 
@@ -27,6 +28,68 @@ deploy/run.sh change-member-email old@example.org new@example.org
 `old@example.org` is the address the account signs in as today. The script moves every group's member row, admin grant and star from it to the new address in one transaction, the same rewrite a member's own change runs, deletes the account's passkeys (whoever holds the lost address may have enrolled one), voids every undo link the account's notices carried and every change link still pending, and records `member.email-changed` audit rows with `operator:change-member-email` as the actor. It refuses, changing nothing, when no member has the old address or when the new one already belongs to a member or an admin. If the account joins a group while the script runs, it stops and says to retry; run it again. No mail is sent: tell the member to sign in by magic link at the new address, and to add a passkey again if they used one.
 
 Sessions under the old address are not deleted, since the script reaches only Postgres. They stop matching any member row or admin grant the moment it commits, so they can see nothing a guest cannot, and they end at their 24-hour lifetime.
+
+## Place snapshot
+
+The [place picker](features.md#place-picker) answers from `src/lib/server/geo/places.tsv.gz`, a GeoNames snapshot committed to the repository, which migration 29 loads into `geo_place` and `geo_place_name` ([data model](data-model.md#places)). The app never downloads it: a deploy loads the bytes a reviewer saw. Refresh it when members report a place missing, or once a year or so; GeoNames adds and corrects places continually, and nothing breaks if you never do.
+
+1. On a development checkout with network access, run `pnpm geo:snapshot`. It downloads `cities500.zip`, `admin1CodesASCII.txt` and `countryInfo.txt` from `https://download.geonames.org/export/dump/`, rewrites the file, and prints the place count, the size and the date it records. It refuses to write a file of 8 MB or more and leaves the old one in place.
+2. Add a migration that loads it, the next version in `src/lib/server/migrations.ts`:
+
+   ```ts
+   {
+   	version: 30,
+   	name: 'geo_snapshot_2027_06',
+   	sql: 'SELECT 1',
+   	run: (client) => loadGeoSnapshot(client)
+   }
+   ```
+
+3. Commit both and deploy as usual. The migrate step spends about 10 seconds on the load and logs `geo: loaded <n> places from the GeoNames snapshot of <date>`. The load is one transaction and empties the name table first, so in a running app the place picker, and any save or CSV import that has to match typed city text to a place, waits for it to commit rather than reading the old rows. The rest of the app keeps answering.
+4. Run the [backfill](#place-backfill). A place the new file no longer holds is deleted, and the members linked to it keep their city text with `place_id` cleared; the backfill relinks the ones it can.
+
+The image carries the file at `src/lib/server/geo/places.tsv.gz` so that `ensureSchema` can load it at boot when the migrate step was skipped; the build output has no other copy.
+
+## Place backfill
+
+Members who saved a city before the picker existed, or whose city an import or a reload left unlinked, have the text and no place. `pnpm geo:backfill` (on a host, `deploy/run.sh geonames-backfill`) links the ones it can be sure of: run it once after deploying the release that adds migration 29, and again after every snapshot refresh.
+
+```bash
+deploy/run.sh geonames-backfill                        # dry run: prints, writes nothing
+deploy/run.sh geonames-backfill --group example        # one group only
+deploy/run.sh geonames-backfill --other-field hometown # read the Other place from another key
+deploy/run.sh geonames-backfill --apply                # write the matches
+```
+
+It considers every member with no place and either a city or an Other place. A skin that paired a short city list with a free-text "Other place" field made members pick the nearest listed city and type where they live in the Other place, so that text is tried first:
+
+1. **Other place.** The free-text field whose key `--other-field <key>` names, `town` by default. The step is skipped, with a line saying so, when the skin has no free-text field under that key: the default skin has none, and a key the skin lacks or one with an option list is ignored rather than refused.
+2. **City.** The member's city, tried when there is no Other place or it did not resolve.
+
+A text resolves when exactly one place in the member's country has it as its name or an alternate name, folded as search folds, or when the largest such place is more than ten times the size of the next. The first text that resolves wins: a member with city "San Francisco" and Other place "Pacifica" links to Pacifica. The country is matched by the snapshot's names and by the spellings the old country list used where they differ ("Czech Republic", "DR Congo", "Netherlands"); a member with no country is never linked.
+
+What it writes depends on the source:
+
+- **From the Other place**, it sets `member.place_id` and rewrites the city column and the city field to the place's name, since the old city was the nearest listed city rather than where the member lives. The Other place keeps what the member typed.
+- **From the city**, it sets `member.place_id` and leaves the city text as stored.
+
+The country value never changes, and neither does the Other place.
+
+The output opens with the counts, in members, the matches split by the source they came from. Each ambiguous or unmatched line names the text it is about and its source: the last text tried, so a member whose Other place did not resolve is reported under its city, and one with no city under its Other place.
+
+```text
+members: 412 matched (37 from Other place, 375 from city), 9 ambiguous, 23 unmatched
+ambiguous	city	3	example: "Cambridge", "United States"
+ambiguous	Other place	1	example: "Springfield", "United States"
+unmatched	city	2	example: "Brooklyn", "United States"
+unmatched	city	1	example: "Pariss", "France"
+dry run: nothing written; pass --apply to link the matched members
+```
+
+- **ambiguous** means several places in that country share the name and none dominates: Cambridge, Massachusetts against Cambridge, Maryland. The member picks theirs on the edit form.
+- **unmatched** means no place in that country has the name: a typo, a neighborhood GeoNames files under its city, a region typed as a city, or a country left blank. Each is the member's own text and stays as it is; an admin or the member fixes it on the edit form, where the picker shows the candidates.
+
+With `--apply` it writes each group in one transaction, under the same group lock a profile save takes, and records one `location.backfill` audit row (category `content`) per group: `meta.linked` holds how many members it linked, `meta.fromOther` and `meta.fromCity` how many from each source. The last line repeats the totals: `applied: 412 member(s) linked (37 from Other place, 375 from city)`. The plan is read before that lock, so the apply writes a link only where the member is still unlinked and still holds the city, Other place and country the link was decided on; a member a save linked or relocated between the dry run and the apply is skipped and not counted. A member whose save changed something else is linked as planned. If the audit row cannot be written the group's links roll back with it and the script exits non-zero.
 
 ## Backups
 

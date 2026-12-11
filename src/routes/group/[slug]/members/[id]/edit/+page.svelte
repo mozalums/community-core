@@ -19,6 +19,7 @@
 		matchDialingCode
 	} from '$lib/data/field-options';
 	import Combobox from '$lib/components/Combobox.svelte';
+	import PlacePicker from '$lib/components/PlacePicker.svelte';
 	import LinksField from '$lib/components/LinksField.svelte';
 	import type { PageData, ActionData } from './$types';
 
@@ -84,6 +85,17 @@
 		(form as { fieldError?: { name: string; message: string } } | null)?.fieldError
 	);
 	const errorFor = (name: string) => (fieldError?.name === name ? fieldError.message : '');
+	// The place a refused save had validated, else none: its echoed text alone
+	// may name several places.
+	const postedPlace = $derived(
+		(form as { place?: { field: string; id: number; label: string } } | null)?.place
+	);
+	const placeFor = (name: string) =>
+		own(posted, name) === undefined
+			? (data.place?.current ?? null)
+			: postedPlace?.field === name
+				? { id: postedPlace.id, label: postedPlace.label }
+				: null;
 
 	// A browser refuses a scheme-less value in a URL input before it posts, so
 	// "linkedin.com/in/x" gets the https:// the server would have given it:
@@ -277,6 +289,28 @@
 			<option value="">—</option>
 			{#each withCurrent(COUNTRIES, selectedCountry) as o (o)}<option value={o}>{o}</option>{/each}
 		</select>
+	{:else if f.options === 'places'}
+		<!-- Keyed on the member, so an unsaved pick never carries over to another
+		     member whose stored city is the same, and on the action result so a
+		     refused save shows the text it posted. The canonical group path,
+		     which every group answers on. -->
+		{#key data.id}{#key form}
+			<PlacePicker
+				id={`f-${f.name}`}
+				name={f.name}
+				label={f.label}
+				value={valueFor(f.name, f.value)}
+				place={placeFor(f.name)}
+				endpoint={`/group/${data.group.slug}/places`}
+				required={f.required}
+				class="w-full rounded-md border-gray-300 bg-white text-sm text-black dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
+			/>
+		{/key}{/key}
+		{#if data.place?.unmatched && data.place.field === f.name}
+			<p class="mt-1 text-sm text-amber-700 dark:text-amber-400" role="status">
+				Saved. “{f.value}” matched no place on the list, so it was kept as you typed it.
+			</p>
+		{/if}
 	{:else if f.options === 'cities'}
 		<!-- Dependent on the chosen country; Town covers anywhere not in the list. -->
 		<select
@@ -481,8 +515,10 @@
 						No photo here? We look you up on <a
 							href="https://gravatar.com"
 							rel="noreferrer"
-							class="underline hover:text-gray-600 dark:hover:text-neutral-300">Gravatar</a
+							class="underline hover:text-gray-600 dark:hover:text-neutral-300"
 						>
+							Gravatar
+						</a>
 						by your email address and use that picture if you have one. We fetch it from our own server,
 						never from your browser, and keep a copy for up to a week before checking again. Uploading
 						a photo here replaces it, and removing yours from Gravatar clears it within the week.
@@ -496,8 +532,9 @@
 						<label
 							for="f-username"
 							class="text-sm font-medium text-gray-900 dark:text-neutral-100 sm:pt-2"
-							>Username</label
 						>
+							Username
+						</label>
 						<div class="sm:col-span-2">
 							<!-- Keyed on the action result so a second refusal with the same
 							     message still replaces a check answered in between. -->
@@ -521,9 +558,10 @@
 						<label
 							for="f-bio"
 							class="mb-1 block text-sm font-medium text-gray-900 dark:text-neutral-100"
-							>Bio{#if bioField.required}
-								<span class="text-gray-400 dark:text-neutral-500">*</span>{/if}</label
 						>
+							Bio{#if bioField.required}
+								<span class="text-gray-400 dark:text-neutral-500">*</span>{/if}
+						</label>
 						<textarea
 							id="f-bio"
 							name={bioField.name}
@@ -570,9 +608,9 @@
 							class="mt-0.5 size-4 rounded border-gray-300 text-neutral-900 focus:ring-gray-500 dark:border-neutral-600 dark:text-neutral-100"
 						/>
 						<span>
-							<span class="font-medium text-gray-900 dark:text-neutral-100"
-								>Ok to use my profile on public pages</span
-							>
+							<span class="font-medium text-gray-900 dark:text-neutral-100">
+								Ok to use my profile on public pages
+							</span>
 							<span class="mt-0.5 block text-gray-500 dark:text-neutral-400">
 								When on, your name and photo may appear on the public homepage.
 							</span>
@@ -619,8 +657,9 @@
 								<label
 									for="f-otherAffiliations"
 									class="mb-1 block text-sm font-medium text-gray-900 dark:text-neutral-100"
-									>Other</label
 								>
+									Other
+								</label>
 								<input
 									id="f-otherAffiliations"
 									name="otherAffiliations"

@@ -16,12 +16,13 @@ import { site } from '$skin/skin.yaml';
 
 export const DEFAULT_GROUP_SLUG = site.default_group;
 
-// Resolved route ids of the auth-gated member/admin surfaces (route ids, not
+// Resolved route ids of the auth-gated member/admin surfaces and the place
+// picker's endpoint, which answers members only (route ids, not
 // pathnames — the reroute hook maps clean root URLs onto /group/[slug]/*, so
 // the id always carries the prefix). Shared by the server hooks (auth gate +
 // no-store headers) and the group layout (bfcache-restore reload) so the two
 // can never drift.
-export const GROUP_GATED_ROUTE = /^\/group\/\[slug\]\/(members|admin)(\/|$)/;
+export const GROUP_GATED_ROUTE = /^\/group\/\[slug\]\/(members|admin|places)(\/|$)/;
 
 // Link/redirect base for the current request. '' when we arrived via a clean
 // root URL (default group), '/group/<slug>' when via the canonical prefixed

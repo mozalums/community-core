@@ -14,6 +14,35 @@ import {
 	MAX_RETIRED_USERNAMES,
 	releaseRetiredPastCapIn
 } from './member-write-core';
+import { GEO_NAME_INDEX_SQL, loadGeoSnapshot } from './geo/places';
+
+const GEO_TABLES_SQL = /* sql */ `
+	CREATE TABLE IF NOT EXISTS geo_place (
+		id           integer PRIMARY KEY,
+		name         text NOT NULL,
+		ascii_name   text NOT NULL,
+		country_code char(2) NOT NULL,
+		country_name text NOT NULL,
+		admin1_name  text NOT NULL,
+		lat          double precision NOT NULL,
+		lon          double precision NOT NULL,
+		population   integer NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS geo_place_name (
+		place_id    integer NOT NULL REFERENCES geo_place(id),
+		name_folded text NOT NULL
+	);
+	${GEO_NAME_INDEX_SQL}
+	CREATE TABLE IF NOT EXISTS geo_snapshot (
+		one           boolean PRIMARY KEY DEFAULT true CHECK (one),
+		snapshot_date date NOT NULL,
+		places        integer NOT NULL,
+		loaded_at     timestamptz NOT NULL DEFAULT now()
+	);
+	ALTER TABLE member
+		ADD COLUMN IF NOT EXISTS place_id integer NULL REFERENCES geo_place(id) ON DELETE SET NULL;
+	CREATE INDEX IF NOT EXISTS member_place_idx ON member (place_id);
+`;
 
 // Arbitrary but fixed 64-bit key for pg_advisory_lock. Don't change it.
 const ADVISORY_LOCK_KEY = 4_607_001;
@@ -1251,6 +1280,19 @@ export const MIGRATIONS: Migration[] = [
 					CHECK (showcase_max IS NULL OR showcase_max BETWEEN 1 AND 500),
 				ADD COLUMN IF NOT EXISTS showcase_random boolean NOT NULL DEFAULT false;
 		`
+	},
+	{
+		// The place gazetteer and the member's link into it. `run` goes first in
+		// this engine, so it creates the tables it loads; `sql` repeats the same
+		// idempotent statements and changes nothing. A later snapshot ships as a
+		// later migration whose `run` calls loadGeoSnapshot again.
+		version: 29,
+		name: 'geo_places',
+		sql: GEO_TABLES_SQL,
+		run: async (client) => {
+			await client.query(GEO_TABLES_SQL);
+			return loadGeoSnapshot(client);
+		}
 	}
 ];
 

@@ -18,9 +18,10 @@ The tables, as `src/lib/server/migrations.ts` leaves them:
 
 - **`group`**: `slug`, `name`, `landing_md`, `status`, `showcase_enabled`, `showcase_max`, `showcase_random`
   - The three `showcase_*` columns are the [homepage showcase](features.md#homepage-showcase) settings (migration 28). `showcase_enabled` (boolean, default `true`) shows or hides the band. `showcase_max` (integer, nullable, checked to be from 1 to 500) is the most members shown, and `NULL`, the default, means no limit. `showcase_random` (boolean, default `false`) picks and orders the members shown at random on each load instead of by name. The defaults reproduce the showcase from before migration 28, so existing groups render as they did.
-- **`member`**: `group_id`, `email` (citext, unique per group), `ident_subject`, `name`, `city`, `data`, `private_data`, `status`, `username` (citext, nullable, unique per group), `identity_epoch` (bigint), `github_user_id` (bigint, nullable), `github_login` (text, nullable), and a generated `search_tsv` (full-text over the values in `data`)
+- **`member`**: `group_id`, `email` (citext, unique per group), `ident_subject`, `name`, `city`, `data`, `private_data`, `status`, `username` (citext, nullable, unique per group), `identity_epoch` (bigint), `github_user_id` (bigint, nullable), `github_login` (text, nullable), `place_id` (integer, nullable), and a generated `search_tsv` (full-text over the values in `data`)
   - `identity_epoch` changes, from the `member_identity_epoch_seq` sequence, on every row of an account each time its sign-in address moves. A sign-in email change link carries the value it was requested under and is refused once it differs. See [sign-in email change](features.md#sign-in-email-change).
   - `github_user_id` and `github_login` are the GitHub account the member proved is theirs through GitHub's OAuth flow, both null until they connect one and both cleared when they disconnect (migration 24). `github_user_id` is GitHub's numeric user id, which survives a rename on GitHub, and is unique per group where set (`member_group_github_user_idx`), so one GitHub account links to one member of a group. `github_login` is the account's login as GitHub reported it at the last connect, used for display and to mark a matching `github` profile link verified; a rename on GitHub shows here only after the member reconnects. No access token is stored. The roster import never writes either column, and the export carries `github_login` alone. See [GitHub linking](features.md#github-linking).
+  - `place_id` is the [place](#places) the member picked for a `places` field, a `geo_place.id`, or null (migration 29). The city text stays in `data` and in `city` beside it: the id says which place the text means, so two members who both wrote "Paris" can be told apart, and nearby search can measure from it. It is set by a profile save that picked or resolved a place, by a roster import whose city resolved to one, and by `pnpm geo:backfill`; a save that clears the field or keeps text matching no place sets it null. `ON DELETE SET NULL`: a snapshot reload that drops a place unlinks its members and leaves their text. Indexed (`member_place_idx`). Its coordinates are the place's center and never leave the server: neither the directory nor the profile sends them.
   - `username` is the profile URL name a member chose, null until they choose one; the uuid `id` stays the default URL. See [usernames](features.md#usernames).
   - `data` (jsonb) holds the members-visible profile fields and `private_data` (jsonb) the admin-only ones, both keyed by field key. Search reads `data` and never `private_data`, so where a field is stored is what keeps it out of search.
   - A `links` field's value in `data` (or `private_data`, for a private field) is an ordered list of `{"site": …, "handle": …}` objects, at most one per site, never a URL. The profile builds each address from the site's definition when it renders (see [Links](skin.md#links)), and search reads the handles alone. The generated `search_tsv` cannot see the skin, so it knows a links list by its form (`member_is_links`): a non-empty array whose every element is an object holding exactly a string `site` and `handle`. Any other value, an array of something else included, is searched as its JSON text.
@@ -28,6 +29,7 @@ The tables, as `src/lib/server/migrations.ts` leaves them:
   - The edit form fills a typed column's controls from the typed value only when none of that column's fields is stored, so a stored part is never joined twice on save.
   - Migration 15 dropped `source_row` and `synced_at`, which only the spreadsheet sync wrote, and `visibility`, which had no reader since migration 1. The field's `visibility` in `skin.yaml` is the concept that replaced that column.
 - **`group_admin`**: `group_id`, `ident_subject`, `email`
+- **`geo_place`**, **`geo_place_name`**, **`geo_snapshot`**: the place gazetteer; see [Places](#places).
 - **`repo_grant`**: `github_user_id` (bigint, primary key), `login`, `state` (`invited` or `granted`), `invited_at` (null while the row is only a reservation: written before an invite whose answer is not yet recorded; it becomes a grant only on an invitation GitHub shows this app's bot sent, and is deleted with a `repo-access.grant-unconfirmed` audit row when GitHub shows the account's access with no such invitation), `granted_at` (null until accepted), `repo` (the `owner/name` the grant was made on; a run refuses to act while any row names another repository), `revoked_at` (set only when GitHub completed a revoke and its audit row was written but the row's deletion rolled back; the next run deletes the row without auditing the revoke again, and a revoked row never counts as another repository's grant). One row per collaborator invitation [repo access](features.md#repo-access) made, and only those: the sync revokes an id only when it has a row here, so a collaborator added on GitHub by hand never gets one. A row moves to `granted` when the sync sees the invitation accepted, and is deleted once its revoke succeeds (or when the person's access turns out to be someone else's grant), so a former member's GitHub id is not kept. `login` follows renames as GitHub reports them. Migration 25.
 - **`repo_sync`**: one row (`id` is always `true`): `ran_at`, `outcome` (`ok`, `limited` or `failed`) and `detail` of the last repo access run, for the admin page. Migration 25.
 - **`repo_access_request`**: one row per member asking for [repo access](features.md#repo-access): `member_id` (primary key, deleted with the member), `id` (new on every request, so an admin's Approve, Deny or Remove access names the request its page showed and is refused once that request is replaced), `github_user_id` (the account the request was made for), `github_login` (that account's login when the request was made, so the audit of the request's deletion names it even after the member has linked another account), `state` (`requested`, `approved` or `denied`), `requested_at`, `decided_at`, `decided_by` (the admin's subject, `system:repo-access` for an approval the mode made, or `system:migration`), `reason` (a denial's, optional), `github_created_at` (the account's creation time on GitHub, read when the request is made; null when that read failed). The sync wants a member only while this row is `approved` for the `github_user_id` the member links now. A disconnect or a link to a different account deletes the row unless it is `denied`, which keeps its date and its 30-day cooldown. Migration 26 wrote an `approved` row, `decided_by` `system:migration`, for every member whose linked id had a `repo_grant`, so no existing access was revoked.
@@ -55,14 +57,16 @@ The schema is a reviewed file rather than a database column because it sets the 
 
 `skin/default` declares six fields:
 
-| Key       | Label   | Stored in      | Role   |
-| --------- | ------- | -------------- | ------ |
-| `name`    | Name    | `data`         | `name` |
-| `country` | Country | `data`         |        |
-| `city`    | City    | `data`         |        |
-| `bio`     | Bio     | `data`         | `bio`  |
-| `phone`   | Phone   | `private_data` |        |
-| `links`   | Links   | `data`         |        |
+| Key       | Label   | Stored in | Role   |
+| --------- | ------- | --------- | ------ |
+| `name`    | Name    | `data`    | `name` |
+| `country` | Country | `data`    |        |
+| `city`    | City    | `data`    |        |
+
+`city` is a [place](skin.md#places) field and `country` is derived from it; the member's picked place is `member.place_id`.
+| `bio` | Bio | `data` | `bio` |
+| `phone` | Phone | `private_data` | |
+| `links` | Links | `data` | |
 
 **`x.<original header>`** keys hold any imported column the schema does not declare, under its original heading. An undeclared column is stored in `private_data`, because an unreviewed column could hold anything, and the schema loader synthesizes a private definition for each `x.*` key, so admins see it on the profile after every declared field and members never do. Nothing is dropped.
 
@@ -73,6 +77,16 @@ Migration 13 re-keyed one community's rows from spreadsheet headings to field ke
 Migration 17 installs the `unaccent` extension and `search_unaccent(text)`, an `IMMUTABLE` wrapper that names its dictionary by schema, so an index can be built on it where the stock `STABLE` `unaccent()` cannot back one. Search compares through it and stored values are never rewritten.
 
 Migration 22 dropped `member.linkedin`, the one link the member row carried as a column. Before the drop it moved each member's LinkedIn value (the column, or the `data.linkedin` copy a save wrote when the column was empty) into the skin's `links` field that offers LinkedIn, reduced the way a save reduces a pasted address. A value that is not a LinkedIn profile but is an `https://` address became the member's website link when the field offers one. Anything else is kept as text under `x.linkedin` in `private_data` (in `data` for a request), and `pnpm report-bad-profile-urls` lists each one by member. Search rebuilt its `search_tsv` without the column.
+
+## Places
+
+Migration 29 creates three tables and fills them from `src/lib/server/geo/places.tsv.gz`, the GeoNames `cities500` snapshot vendored in the repository (see [third-party notices](../THIRD_PARTY_NOTICES.md#geonames)). No request, build or start reaches GeoNames: the tables hold what the reviewed file holds, and change only when a later migration loads a later file. [Operations](operations.md#place-snapshot) covers refreshing it.
+
+- **`geo_place`**: one row per place of 500 people or more. `id` (integer primary key, the GeoNames id, stable across snapshots), `name`, `ascii_name`, `country_code` (`char(2)`, ISO 3166), `country_name`, `admin1_name` (the first-level region, such as a state or province; empty where GeoNames names none), `lat` and `lon` (double precision, the place's center), `population` (integer, not null; 0 where GeoNames has no figure).
+- **`geo_place_name`**: `place_id` (references `geo_place`), `name_folded`: one row per distinct folded spelling of a place's name, ASCII name and Latin-script alternate names (`NYC`, `SF`, `Lutetia`). Folding is the one member search uses: NFC, lowercase, then `search_unaccent`, so `Zürich` and `zurich` are one row. Three indexes: `place_id` (so deleting a place does not scan every name), `name_folded text_pattern_ops` (exact and prefix match) and `name_folded gin_trgm_ops` (typo match).
+- **`geo_snapshot`**: one row (`one` is always `true`): `snapshot_date` (the download date the file's first line names), `places` (the count loaded) and `loaded_at`.
+
+`loadGeoSnapshot(client)` in `src/lib/server/geo/places.ts` does the load, on the caller's transaction. It empties `geo_place_name` and drops its indexes, deletes the places the file no longer holds (whose members' `place_id` the foreign key sets to null), upserts the rest by id, so every member linked to a place the file still holds stays linked, refills the names, rebuilds the indexes on them, and rewrites `geo_snapshot`. Building the indexes once, after the rows are in, keeps the full file to about 10 seconds on the test Postgres.
 
 ## Not yet covered
 

@@ -141,6 +141,15 @@ async function save(fields: Record<string, string>) {
 
 const FORM = { name: 'Ada Byron', country: 'UK' };
 
+test('F7 R5: a city that matches no place still saves, and the member lands back on the form told so', async () => {
+	const res = (await save({ ...FORM, city: 'Atlantis' })) as { status: number; location: string };
+	assert.equal(res.status, 303);
+	assert.match(res.location, /^\/group\/example\/members\/[^/]+\/edit\?unmatched=city$/);
+	assert.ok(log.some((t) => /^\s*UPDATE member\s+SET data/.test(t)));
+	const plain = (await save(FORM)) as { status: number; location: string };
+	assert.doesNotMatch(plain.location, /unmatched/);
+});
+
 test('R4: a form field the schema does not know is a 400, with nothing written', async () => {
 	const res = (await save({ ...FORM, 'Photo URL': 'https://evil.example/x.png' })) as {
 		status: number;
@@ -168,7 +177,6 @@ test('R9: the edit page renders from the member row, with no loadError and no sh
 		fields.map((f) => [f.name, f.value]),
 		[
 			['name', 'Ada Byron'],
-			['country', 'UK'],
 			['city', ''],
 			['bio', ''],
 			['phone', '+44 20 7946 0000'],

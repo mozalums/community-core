@@ -23,6 +23,7 @@ The first release cut through the release workflow is the first to carry it agai
 `.github/workflows/release.yml` runs the procedure, and `scripts/release.sh` holds its logic.
 Every write it makes is the shipyard App's, so a maintainer approves its pull requests like anyone else's and nothing needs `--admin`.
 It never pushes to `main`, never merges a pull request, and never moves or deletes a tag.
+A dispatched run is titled `Release {tag}` and a run from a closed pull request `Release PR #{number}`, because GitHub's run API does not return a dispatch's inputs and shipyard reads the tag from the title.
 
 From a `main` whose CI passed:
 

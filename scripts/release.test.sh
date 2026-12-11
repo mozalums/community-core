@@ -436,6 +436,7 @@ expect_out 'the token is minted from SHIPYARD_APP_ID' 'secrets.SHIPYARD_APP_ID }
 expect_out 'the token is minted from SHIPYARD_APP_KEY' 'secrets.SHIPYARD_APP_KEY }}'
 expect_out 'the token covers the owner, so site repositories too' 'owner: ${{ github.repository_owner }}'
 expect_out 'prepare runs on dispatch with a required tag' 'required: true'
+expect_out 'a dispatched run is titled with its tag' "format('Release {0}', inputs.tag)"
 expect_out 'tag runs when a PR closes' 'types: [closed]'
 expect_out 'tag runs only for release/v branches' "startsWith(github.event.pull_request.head.ref, 'release/v')"
 expect_out 'pin reads SITE_REPOS from the repository variable' 'SITE_REPOS: ${{ vars.SITE_REPOS }}'

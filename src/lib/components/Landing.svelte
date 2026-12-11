@@ -88,6 +88,14 @@
 	// the default group's base is the empty string '', which is a valid base but
 	// falsy — so `profileBase ? …` would wrongly disable links for it.
 	const linkable = $derived(profileBase != null);
+
+	const CORE_REPO = 'https://github.com/mozalums/community-core';
+	// CORE_TAG comes from the environment, so only a semver tag reaches the URL;
+	// anything else falls back to the repository rather than a guessed path.
+	const RELEASE_TAG = /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+	const coreHref = $derived(
+		RELEASE_TAG.test(coreTag) ? `${CORE_REPO}/releases/tag/${coreTag}` : CORE_REPO
+	);
 </script>
 
 <!-- The showcase band below is one tab stop per member, so a keyboard or
@@ -233,6 +241,13 @@
 			</nav>
 		{/if}
 		<p class="text-sm text-black/70 dark:text-neutral-400">{groupName}</p>
+		{#if site.core_credit !== false}
+			<p class="text-xs text-black/40 dark:text-neutral-600">
+				Built on <a href={coreHref} class="underline underline-offset-2 hover:no-underline"
+					>community-core</a
+				>
+			</p>
+		{/if}
 		<!-- The commit this image was built from and the skin compiled into it, so
 		     `curl / | grep` answers what is deployed without a login. Omitted
 		     rather than shown as a placeholder when a build supplied none, which

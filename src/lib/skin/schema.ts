@@ -181,7 +181,10 @@ export const SKIN_SCHEMA = object({
 		default_group: string({
 			pattern: /^[a-z0-9][a-z0-9-]*$/,
 			expect: 'a group slug (a-z, 0-9, -)'
-		})
+		}),
+		// The landing footer's "Built on community-core" line. On when left out;
+		// the license does not require it, so a skin may switch it off.
+		core_credit: optional(boolean())
 	}),
 	mail: object({
 		from_name: string(),

@@ -204,6 +204,7 @@ test('R2: an unknown key, a missing required key and a wrong type are each an er
 // it reaches each key path without leaning on any community's skin.
 const everyKeyYaml = () =>
 	defaultYaml()
+		.replace('  default_group: example\n', '  default_group: example\n  core_credit: true\n')
 		.replace(
 			'  signature: Example Community\n',
 			'  signature: Example Community\n  credit:\n    name: Example Credit\n    url: https://credit.example.org\n'
@@ -245,6 +246,23 @@ test('R2: the Skin type and the validator come from the one definition in schema
 		(p) => !p.endsWith('.test.ts') && /legal_name\s*:/.test(read(p))
 	);
 	assert.deepEqual(definers, ['src/lib/skin/schema.ts'], 'a second module declares skin keys');
+});
+
+test('F9 R2: site.core_credit loads as true, false or absent, and a string is refused', () => {
+	const withCredit = (v: string) =>
+		defaultYaml().replace(
+			'  default_group: example\n',
+			`  default_group: example\n  core_credit: ${v}\n`
+		);
+	assert.doesNotMatch(defaultYaml(), /core_credit/, 'skin/default leaves it unset');
+	assert.equal(parseSkin(defaultYaml(), 'skin.yaml').site.core_credit, undefined);
+	assert.equal(parseSkin(withCredit('true'), 'skin.yaml').site.core_credit, true);
+	assert.equal(parseSkin(withCredit('false'), 'skin.yaml').site.core_credit, false);
+	const refused = refusal(() => parseSkin(withCredit('"no"'), 'skin.yaml'));
+	assert.equal(
+		refused.message,
+		'skin.yaml: site.core_credit: found the string "no", expected true or false'
+	);
 });
 
 function personaRows(email: string): string {

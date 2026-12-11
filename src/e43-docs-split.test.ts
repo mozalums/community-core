@@ -249,7 +249,8 @@ test('E43 R7: the check names each file and line, ignores the skin, and honors o
 		EXCEPTIONS.map((e) => [e.path, e.term]),
 		[
 			['src/lib/server/redact.ts', TERMS[7]],
-			['scripts/e53-review-cookies.test.mjs', TERMS[1]]
+			['scripts/e53-review-cookies.test.mjs', TERMS[1]],
+			['src/lib/components/Landing.svelte', TERMS[1]]
 		],
 		'the exception list changed'
 	);

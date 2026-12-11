@@ -159,8 +159,12 @@ export function isMembersVisibleKey(
 // only keys the directory search may match. The profile page and searchMembers
 // both read visibility through here: search that decides for itself drifts from
 // what the profile hides, and a count of matches reads a hidden value back out.
+// A retired field keeps its stored value and its storage column but is never
+// shown, so it is never searched either: a tile would otherwise name it.
 export function membersVisibleKeys(schema: readonly FieldDef[] = DEFAULT_FIELD_SCHEMA): string[] {
-	return schema.filter((f) => isMembersVisibleKey(f.key, schema)).map((f) => f.key);
+	return schema
+		.filter((f) => f.role !== 'retired' && isMembersVisibleKey(f.key, schema))
+		.map((f) => f.key);
 }
 
 // The fields the directory filters on by whole value: those the skin marks

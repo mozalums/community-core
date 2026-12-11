@@ -118,6 +118,17 @@ after(async () => {
 	await pool.end();
 });
 
+test('a tile names no match on the city it shows, and still names other fields', opts, async () => {
+	type Tile = { name: string | null; city: string | null; matched: { label: string; words: string[] }[] };
+	const tiles = async (q: string) => (await directory(`q=${q}`)).members as Tile[];
+	const atlanta = (await tiles('atlanta')).find((m) => m.name === 'US Atlanta');
+	assert.equal(atlanta?.city, 'Atlanta');
+	// The fixture's names carry the city, so Name still matches: only City goes.
+	assert.deepEqual(atlanta?.matched, [{ label: 'Name', words: ['atlanta'] }]);
+	const georgia = (await tiles('georgia')).find((m) => m.name === 'US Atlanta');
+	assert.deepEqual(georgia?.matched, [{ label: 'Other place', words: ['georgia'] }]);
+});
+
 test('F13 R2: a filter is equality on the whole value, not a substring', opts, async () => {
 	assert.deepEqual(await names('country=United'), [], 'United matched United States');
 	assert.deepEqual(await names('country=United%20States'), ['US Atlanta', 'US Portland']);

@@ -8,7 +8,7 @@ import {
 } from '$lib/server/members';
 import { avatarIdsByEmailMd5, emailMd5 } from '$lib/server/avatars';
 import { getStarredIds } from '$lib/server/stars';
-import { filterFields } from '$lib/server/field-schema';
+import { DEFAULT_FIELD_SCHEMA, filterFields, promotedKeys } from '$lib/server/field-schema';
 import { error } from '@sveltejs/kit';
 import { memberRef } from '$lib/group-nav';
 import type { PageServerLoad } from './$types';
@@ -75,9 +75,14 @@ export const load: PageServerLoad = async ({ params, url, locals, parent }) => {
 	// entry gets null and the card skips straight to Gravatar.
 	const avatarIds = await avatarIdsByEmailMd5().catch(() => new Map<string, string>());
 
+	// The card prints the city under the name, so a match on it adds a line
+	// that repeats it.
+	const cityKeys = promotedKeys('city');
+	const cityLabel = DEFAULT_FIELD_SCHEMA.find((f) => cityKeys.includes(f.key))?.label;
+
 	return {
 		// The card shows a name, a city, a photo and, for a search, up to two
-		// visible fields the query matched. The address is hashed here for
+		// visible fields the query matched, other than the city it shows. The address is hashed here for
 		// the Gravatar fallback and not sent: this page is members-only, but a
 		// payload field is published to whoever loads the page, and nothing here
 		// renders one.
@@ -88,7 +93,7 @@ export const load: PageServerLoad = async ({ params, url, locals, parent }) => {
 			city: m.city,
 			avatarId: (m.email && avatarIds.get(emailMd5(m.email))) || null,
 			starred: starredIds.has(m.id),
-			matched: (m.matched ?? []).slice(0, 2)
+			matched: (m.matched ?? []).filter((x) => !m.city || x.label !== cityLabel).slice(0, 2)
 		})),
 		count: members.length,
 		filtered,

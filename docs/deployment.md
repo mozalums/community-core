@@ -105,14 +105,14 @@ Then the separation check, which exits 2 naming each failure:
 
 - `docker ps -a` lists the daemon's containers. Failing exits 2: an inventory that could not be read proves nothing.
 - `docker ps -a` shows only containers of this compose project, so the daemon is the account's own. The project is whatever `docker compose config` names for the commit that will run, resolved with the same files as the configuration checks below (dev's tracked settings included), so this comparison runs with them: before anything moves when the target is checked out, and after the fast-forward otherwise. A project query that fails exits 2, and a refusal after the fast-forward puts the work tree back like any other configuration refusal. A refused commit left on disk does not hold `--rollback` or a corrected deploy to its project.
-- `LOREM_PEER_PATHS` names exactly three normalized absolute paths, in order: the other environment's secrets file, its volumes directory and its dumps directory. Each must exist and be its own object: a repeated path, or a symlink to another entry, fails, because it leaves one resource unexamined. Where the account can see an entry, the first must not be a directory and must be unreadable, and the other two must be directories the account can neither list (`r`) nor enter (`x`), since search permission alone opens any file whose name is known. An entry behind a parent the account cannot enter passes, because nothing below that parent is reachable. Denial alone does not make it a separate resource, though: `deploy.sh` follows every symlink the account can see down to the first directory it cannot enter, and two entries that arrive at the same directory with the same names below it are one resource and fail. Distinct names under one closed home, as in the example above, are three resources. An entry whose route cannot be settled (a symlink loop, an unreadable symlink, or `..` below a closed directory) fails too. Symlink targets resolve the way the kernel resolves them, not as strings: a target such as `file/../secrets.env` or `file/` names nothing when `file` is not a directory, so the entry counts as missing and fails, however unreadable it looks. A symlink inside a closed directory is invisible to the account, so two distinct names below one closed directory pass as two resources even if one links to the other; keep the peer layout free of such links. Empty or unset fails, and so does a path that does not exist, because a typo would otherwise pass for isolation.
+- `LOREM_PEER_PATHS` names exactly three normalized absolute paths, in order: the other environment's secrets file, its volumes directory and its dumps directory. Each must exist and be its own object: a repeated path, or a symlink to another entry, fails, because it leaves one resource unexamined. Where the account can see an entry, the first must not be a directory and must be unreadable, and the other two must be directories the account can neither list (`r`) nor enter (`x`), since search permission alone opens any file whose name is known. An entry behind a parent the account cannot enter passes, because nothing below that parent is reachable. Denial alone does not make it a separate resource, though: `deploy.sh` follows every symlink the account can see down to the first directory it cannot enter, and two entries that arrive at the same directory with the same names below it are one resource and fail. Distinct names under one closed home, as in the `deploy.env` example in step 4, are three resources. An entry whose route cannot be settled (a symlink loop, an unreadable symlink, or `..` below a closed directory) fails too. Symlink targets resolve the way the kernel resolves them, not as strings: a target such as `file/../secrets.env` or `file/` names nothing when `file` is not a directory, so the entry counts as missing and fails, however unreadable it looks. A symlink inside a closed directory is invisible to the account, so two distinct names below one closed directory pass as two resources even if one links to the other; keep the peer layout free of such links. Empty or unset fails, and so does a path that does not exist, because a typo would otherwise pass for isolation.
 
 **The isolation audit** is `deploy/deploy.sh --check-isolation`, run as each account against the other's paths.
 It makes every check above, naming the project from the checked-out commit with dev's tracked settings layered as a deploy layers them, then `sudo -n true`, which must fail, and prints `isolated:` only when all of them pass; it deploys nothing.
 A deploy skips the sudo probe so that it never invokes sudo at all, and so never prints `isolated:`.
 
 ```bash
-sudo -u community-dev -i /home/community-dev/www/core/deploy/deploy.sh --check-isolation
+sudo -u community-dev -i /home/community-dev/dev/core/deploy/deploy.sh --check-isolation
 sudo -u community-prod -i /home/community-prod/www/core/deploy/deploy.sh --check-isolation
 ```
 
@@ -207,6 +207,8 @@ SKIN_DIR=skin/your-community
 
 Set both now, before step 7 creates the app container: compose reads the secrets file when it creates a container, so an edit made afterwards reaches the app only after `up -d` recreates it.
 
+A skin that sets `github_link` also needs `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET`, and one that sets `repo_access` needs `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY_B64` ([configuration](configuration.md#variables)). `deploy.sh`'s config check does not cover these four, so a missing one shows up as a restart loop and exit 7 at the health wait rather than before anything moves.
+
 Everything else has a default, and every enumerated value refuses to boot on one it does not recognize rather than guessing. [Configuration](configuration.md) lists each variable. `deploy/deploy.sh` checks the same list before it restarts anything.
 
 **5. DNS**, before certbot: point every name the site answers to at the host, and confirm they resolve there. `certonly --nginx` answers an http-01 challenge through the running nginx, so a name that does not yet resolve fails the issuance.
@@ -257,20 +259,20 @@ From here on, updates are [`deploy/deploy.sh`](#deploydeploysh).
 
 Where a deployment sits is configuration; what it is, is not. Twelve values name a machine, and each has a default, so a host that takes the defaults needs no file at all:
 
-| Variable               | Default                            | Read by                                                           |
-| ---------------------- | ---------------------------------- | ----------------------------------------------------------------- |
-| `LOREM_SECRETS_DIR`    | `/data/secrets/lorem-host`         | the four `env_file` keys, `deploy.sh`'s config check, `backup.sh` |
-| `LOREM_BIND_ADDR`      | `127.0.0.1`                        | the app's `ports:`, and `deploy.sh`'s probe                       |
-| `LOREM_HOST_PORT`      | `5880`                             | as above                                                          |
-| `LOREM_HEALTH_TIMEOUT` | `120`                              | `deploy.sh`                                                       |
-| `COMPOSE_PROJECT_NAME` | `lorem-host`                       | the project, and all three `container_name`s                      |
-| `LOREM_BACKUP_DIR`     | `/var/backups/lorem-host`          | the backup service's bind mount, `backup.sh`, `deploy.sh`         |
-| `LOREM_BACKUP_LOCK`    | `/var/lock/lorem-host-backup.lock` | `backup.sh`                                                       |
-| `LOREM_DOCKER_MODE`    | `rootless`                         | `deploy.sh`                                                       |
-| `LOREM_PEER_PATHS`     | unset; rootless requires it        | `deploy.sh`'s separation check and `--check-isolation`            |
-| `LOREM_ENVIRONMENT`    | unset                              | `run.sh seed --reset`, which requires `dev`                       |
-| `COMPOSE_FILE`         | `docker-compose.yml`               | compose; dev adds `deploy/mailpit.compose.yml`                    |
-| `LOREM_MAIL_UI_PORT`   | `5891`                             | Mailpit's `ports:`, when dev loads it                             |
+| Variable               | Default                                                                                     | Read by                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `LOREM_SECRETS_DIR`    | `/data/secrets/lorem-host`                                                                  | the five `env_file` keys, `deploy.sh`'s config check, `backup.sh` |
+| `LOREM_BIND_ADDR`      | `127.0.0.1`                                                                                 | the app's `ports:`, and `deploy.sh`'s probe                       |
+| `LOREM_HOST_PORT`      | `5880`                                                                                      | the app's `ports:`, and `deploy.sh`'s probe                       |
+| `LOREM_HEALTH_TIMEOUT` | `120`                                                                                       | `deploy.sh`                                                       |
+| `COMPOSE_PROJECT_NAME` | `lorem-host`                                                                                | the project, and all three `container_name`s                      |
+| `LOREM_BACKUP_DIR`     | `/var/backups/lorem-host`                                                                   | the backup service's bind mount, `backup.sh`, `deploy.sh`         |
+| `LOREM_BACKUP_LOCK`    | `$XDG_RUNTIME_DIR/lorem-host-backup.lock` rootless, `/var/lock/lorem-host-backup.lock` sudo | `backup.sh`                                                       |
+| `LOREM_DOCKER_MODE`    | `rootless`                                                                                  | `deploy.sh`, `backup.sh`                                          |
+| `LOREM_PEER_PATHS`     | unset; rootless requires it                                                                 | `deploy.sh`'s separation check and `--check-isolation`            |
+| `LOREM_ENVIRONMENT`    | unset                                                                                       | `run.sh seed --reset`, which requires `dev`                       |
+| `COMPOSE_FILE`         | `docker-compose.yml`                                                                        | compose; dev adds `deploy/mailpit.compose.yml`                    |
+| `LOREM_MAIL_UI_PORT`   | `5891`                                                                                      | Mailpit's `ports:`, when dev loads it                             |
 
 - **`LOREM_SECRETS_DIR`** holds `.env` (the app), `postgres.env` (the database) and `backup.env`. Without it set, all three scripts and compose read the default, so moving it in one place and not the others is impossible. An absolute path; `deploy.sh` refuses a relative one.
 - **`LOREM_BIND_ADDR`** is what the app container publishes on. Loopback because the reverse proxy is the only intended way in: `0.0.0.0` puts Node on the public interface, past every header and TLS setting the proxy applies.
@@ -320,17 +322,18 @@ deploy/deploy.sh --yes        # automation; implied when stdin is not a TTY
 deploy/deploy.sh --rollback   # back to the commit it last replaced
 ```
 
-| Option            | Meaning                                                                                                                                                                                                                                                              |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `-y`, `--yes`     | Do not prompt. Implied when stdin is not a TTY, which is how the CI deploy runs it.                                                                                                                                                                                  |
-| `-n`, `--dry-run` | Print the plan and exit without changing anything.                                                                                                                                                                                                                   |
-| `--ref REF`       | Deploy `REF` instead of `origin/main`. `REF` must still be reachable from `origin/main`, so it went through review; this picks an older reviewed commit, never an unmerged branch.                                                                                   |
-| `--rollback`      | Redeploy the commit this script last replaced. Code only: see below.                                                                                                                                                                                                 |
-| `--no-migrate`    | Skip the migration step. Only when the schema is known current: nothing gates the deploy on it, and `ensureSchema` at boot logs a failure and serves anyway. Refused on dev (exit 1), whose deploy resets the data only after a migration.                           |
-| `--no-verify`     | Skip the checks after the health wait: the build-commit comparison and the gate assertion in both directions. The deploy then exits 0 on a healthy container that may be the previous image or serving with the gate open. Not recommended. Refused on dev (exit 1). |
-| `-q`, `--quiet`   | Print warnings and errors only.                                                                                                                                                                                                                                      |
-| `--no-color`      | Disable color. `NO_COLOR` set to any value does the same.                                                                                                                                                                                                            |
-| `-h`, `--help`    | Print usage and the exit codes, then exit 0.                                                                                                                                                                                                                         |
+| Option              | Meaning                                                                                                                                                                                                                                                              |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-y`, `--yes`       | Do not prompt. Implied when stdin is not a TTY, which is how the CI deploy runs it.                                                                                                                                                                                  |
+| `-n`, `--dry-run`   | Print the plan and exit without changing anything.                                                                                                                                                                                                                   |
+| `--ref REF`         | Deploy `REF` instead of `origin/main`. `REF` must still be reachable from `origin/main`, so it went through review; this picks an older reviewed commit, never an unmerged branch.                                                                                   |
+| `--rollback`        | Redeploy the commit this script last replaced. Code only: the schema stays.                                                                                                                                                                                          |
+| `--no-migrate`      | Skip the migration step. Only when the schema is known current: nothing gates the deploy on it, and `ensureSchema` at boot logs a failure and serves anyway. Refused on dev (exit 1), whose deploy resets the data only after a migration.                           |
+| `--no-verify`       | Skip the checks after the health wait: the build-commit comparison and the gate assertion in both directions. The deploy then exits 0 on a healthy container that may be the previous image or serving with the gate open. Not recommended. Refused on dev (exit 1). |
+| `--check-isolation` | Audit this account's isolation from the other environment, sudo included, and exit. Deploys nothing. See [Rootless accounts](#rootless-accounts).                                                                                                                    |
+| `-q`, `--quiet`     | Print warnings and errors only.                                                                                                                                                                                                                                      |
+| `--no-color`        | Disable color. `NO_COLOR` set to any value does the same.                                                                                                                                                                                                            |
+| `-h`, `--help`      | Print usage and the exit codes, then exit 0.                                                                                                                                                                                                                         |
 
 It fetches, refuses anything not reachable from `origin/main`, fast-forwards, validates the secrets file, runs the migration step, rebuilds, waits for health, then checks the site is in the state the configuration asked for. Everything that can fail without touching the running site fails first, so a deploy that dies before the migration has changed nothing a visitor could notice.
 
@@ -415,7 +418,7 @@ Core's `.gitignore` covers `deploy/deploy.env`, so the copy leaves the site's wo
 - When core moves, during this run, to a commit whose `deploy/deploy.sh` differs from the one the run started from, it warns that this run was the previous version, and the CI wrapper runs it a second time. That second pass starts from the new core and stays quiet.
 - `--rollback` checks out the site's previous commit and the core it records, including after the CI wrapper's second pass.
 
-**Moving the pin** is a commit in the site's repository, reviewed like any other:
+**Moving the pin** is a commit in the site's repository, reviewed like any other. The [release workflow](releasing.md#the-release-workflow) opens it as the pull request `core vX.Y.Z` in each repository named in `SITE_REPOS`; by hand it is:
 
 ```bash
 cd core && git fetch --tags && git checkout v1.4.0 && cd ..
@@ -644,7 +647,7 @@ The app also calls `ensureSchema()` at module load, and both paths drive the sam
 
 ## Moving hosts
 
-A move is [first install](#first-install) with the database restored instead of migrated, and DNS moved last. Nothing in the tree needs editing: the paths and names that differ live in [`deploy/deploy.env`](#host-configuration-deploydeployenv).
+A move is [first install](#first-install) with the database restored instead of migrated, and DNS moved last. The commands use the sudo layout; in the rootless layout run each `deploy/` script and `docker compose` as the environment's account, without `sudo`, because `backup.sh` refuses root there. Nothing in the tree needs editing: the paths and names that differ live in [`deploy/deploy.env`](#host-configuration-deploydeployenv).
 
 **One writer at a time.** The old app stops before the final dump and stays stopped. Every profile edit, approval or import the old app accepted after the dump would be missing from the new database, and an old app still serving after DNS moves is a second database taking writes that nothing will ever merge. The cost is an outage of one dump, one copy, one restore and one container start; the DNS propagation that follows is not part of it if the old proxy forwards (step 6).
 
@@ -695,7 +698,7 @@ A move is [first install](#first-install) with the database restored instead of 
    ```
 
 8. **Move DNS, then re-enable deploys on the new host only.** The old app stays stopped until decommissioning; requests that still reach the old address get the forward from step 6 or a 502, never a second writer. Set `DEPLOY_HOST` and `DEPLOY_KNOWN_HOSTS` to the new host, restore the CI key's line in the new host's `authorized_keys`, and run `gh workflow enable ci.yml`. The old host's key line stays commented out.
-9. **Move the backup timer**, then decommission the old host. Install the systemd units on the new host, run `sudo systemctl start community-backup.service` by hand, and confirm with `deploy/backup.sh --check`. Disable the old host's timer so two hosts do not write to one remote. A move that leaves the timer behind produces a site with no dumps and nothing saying so, until the absence alert fires a day later.
+9. **Move the backup timer**, then decommission the old host. Install the systemd units on the new host, run `sudo systemctl start community-backup.service` by hand, and confirm with `sudo deploy/backup.sh --check`. Disable the old host's timer so two hosts do not write to one remote. A move that leaves the timer behind produces a site with no dumps and nothing saying so, until the absence alert fires a day later.
 
 **Rolling back** depends on whether the new app could have accepted writes, never on where DNS points. Step 6 forwards the old address to the new app and step 7 signs in to it, so the new database can take writes while DNS still names the old host. Exactly one of these two cases applies:
 

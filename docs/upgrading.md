@@ -6,12 +6,12 @@ What a release of the platform may change under a running community, and what it
 
 Four things are the interface a community builds on. Everything the promise in [release kinds](#release-kinds) covers is one of these:
 
-| Interface                         | Where it is described                                                                                                                                                         |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The `skin.yaml` format            | [Skins](skin.md), every key and its type                                                                                                                                      |
-| The environment variables         | [Configuration](configuration.md), and [`deploy/deploy.env`](deployment.md#host-configuration-deploydeployenv)                                                                |
-| `deploy/deploy.sh`'s command line | [Deployment](deployment.md#deploydeploysh): `--yes`, `--dry-run`, `--ref`, `--rollback`, `--no-migrate`, `--no-verify`, `--quiet`, `--no-color`, `--help`, and the exit codes |
-| The database                      | [Data model](data-model.md): the tables, their columns, and the keys stored in `data` and `private_data`                                                                      |
+| Interface                         | Where it is described                                                                                                                                                                              |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The `skin.yaml` format            | [Skins](skin.md), every key and its type                                                                                                                                                           |
+| The environment variables         | [Configuration](configuration.md), and [`deploy/deploy.env`](deployment.md#host-configuration-deploydeployenv)                                                                                     |
+| `deploy/deploy.sh`'s command line | [Deployment](deployment.md#deploydeploysh): `--yes`, `--dry-run`, `--ref`, `--rollback`, `--no-migrate`, `--no-verify`, `--check-isolation`, `--quiet`, `--no-color`, `--help`, and the exit codes |
+| The database                      | [Data model](data-model.md): the tables, their columns, and the keys stored in `data` and `private_data`                                                                                           |
 
 Code outside the interface carries no promise: module names, function signatures, routes' internal structure, the CSS class names in platform markup, test helpers. A community that depends on one of those depends on something that can change in any release.
 
@@ -28,7 +28,7 @@ Versions follow [semantic versioning](https://semver.org/). Each kind of release
 Within a minor or patch release:
 
 - **Every new key and variable is optional and has a default.** A skin and an env file that worked on the previous release work unchanged.
-- **Migrations run forward and at boot with no manual step.** `ensureSchema` applies them when the app starts, and `deploy/deploy.sh` runs them as its gating step first. A migration that would need the app stopped, as 13, 15 and 16 did before `v0.1.0`, is a major-release change.
+- **Migrations run forward and at boot with no manual step.** `ensureSchema` applies them when the app starts, and `deploy/deploy.sh` runs them as its gating step first. A migration that would need the app stopped, as 13, 15 and 16 did before `v0.1.0`, is a major-release change. Three `v0.1` releases broke this promise; [Known breaks](#known-breaks) lists them.
 - **A feature members can see arrives switched off in `skin.yaml`.** Upgrading never changes what a member sees until the community turns the feature on.
 
 A major release's notes list every break and what replaces it. Read them before deploying one, and expect to edit your skin, your env file, or both.
@@ -38,6 +38,14 @@ A major release's notes list every break and what replaces it. Read them before 
 The release that made the session cookie host-only signs every member out once. The server stops reading the old cookie, which was scoped to `.<apex>` and sent to every host under it, and expires it on the first response to a browser that still presents it. It also stops honoring the session ids and gate passes issued under the old scope, whichever cookie name carries them, because any host under the apex may have seen them. Members sign in once more after the upgrade. Visitors to a deployment behind the [development gate](features.md#development-gate) enter the passphrase once more as well, for the same reason. Neither needs a Redis flush or a new `SITE_GATE_PASSWORD`: the old session records lapse at their TTL, and the old passes fail their signature check.
 
 An env file that sets `SESSION_COOKIE_NAME` needs the `__Host-` prefix on the value outside `pnpm dev`, or the app refuses to start naming the variable. See [Session cookie name](configuration.md#session-cookie-name-session_cookie_name).
+
+## Known breaks
+
+These `v0.1` patch releases needed a step that the promise in [Release kinds](#release-kinds) rules out. Upgrading across one of them takes that step:
+
+- **`v0.1.2` and `v0.1.9`** shipped migrations 22 and 23, which run only with the app stopped. The gating migrate step refuses until writers are stopped; [Migrations](deployment.md#migrations) gives the procedure.
+- **`v0.1.9`** made `rootless` the default `LOREM_DOCKER_MODE`. A host still on the root daemon sets `LOREM_DOCKER_MODE=sudo` in `deploy/deploy.env`, or `deploy.sh` exits 2.
+- **`v0.1.11`** made `deploy/backup.sh` refuse to run as root unless `LOREM_DOCKER_MODE=sudo`. A root backup timer on a host without that line fails with exit 2 until it is set.
 
 ## Enforcement
 

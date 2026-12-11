@@ -6,6 +6,9 @@
 # opens like anyone else's. The site list is the SITE_REPOS repository
 # variable, because core names no site in a tracked file.
 name: Release
+# GitHub's run API returns no dispatch inputs, so the title carries the tag for
+# anything that reads runs, such as shipyard's status page.
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('Release {0}', inputs.tag) || format('Release PR #{0}', github.event.pull_request.number) }}"
 
 on:
   workflow_dispatch:

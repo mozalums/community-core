@@ -380,8 +380,17 @@ async function writeDiff(
 	const fields = editableFields();
 	const placeKey = fields.find((f) => f.options === 'places')?.key;
 	const countryKey = fields.find((f) => f.options === 'countries')?.key;
-	const placeFor = async (values: Record<string, unknown>): Promise<number | null> => {
-		const text = columnText(ownValue(values, placeKey!)).trim();
+	// The link follows the city text the row persists. Where the place field
+	// alone feeds the city column, that is the column's final value: a merge
+	// that leaves the column alone keeps it even when a legacy row's JSON copy
+	// is absent or names another town, and resolving the JSON there would link
+	// a place the stored city contradicts.
+	const columnIsPlace = placeKey !== undefined && promotedKeys('city').join() === placeKey;
+	const placeFor = async (
+		values: Record<string, unknown>,
+		city: string | null
+	): Promise<number | null> => {
+		const text = (columnIsPlace ? (city ?? '') : columnText(ownValue(values, placeKey!))).trim();
 		if (!text) return null;
 		const country = countryKey ? columnText(ownValue(values, countryKey)).trim() : '';
 		const place = await resolvePlaceText(client, text, { country });
@@ -414,7 +423,7 @@ async function writeDiff(
 			...typed,
 			data: stored.data,
 			privateData: stored.privateData,
-			placeId: placeKey ? await placeFor(values) : null
+			placeId: placeKey ? await placeFor(values, typed.city) : null
 		});
 		await auditIn(client, {
 			...base,
@@ -459,7 +468,7 @@ async function writeDiff(
 			TYPED.map((col) => [col, rebuild.includes(col) ? rebuilt[col] : m[col]])
 		) as Record<TypedColumn, string | null>;
 		const located = [placeKey, countryKey].some((k) => k !== undefined && touched.has(k));
-		const placeId = placeKey && located ? await placeFor(values) : undefined;
+		const placeId = placeKey && located ? await placeFor(values, typed.city) : undefined;
 		await importUpdateIn(lock, group.id, m.id, { ...typed, data, privateData, placeId }, status);
 		const after = { ...values, [STATUS_KEY]: status ?? m.status };
 		await auditIn(client, {

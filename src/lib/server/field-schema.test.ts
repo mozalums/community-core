@@ -134,9 +134,27 @@ test('B28: the search allowlist is the set of keys a profile shows a non-admin',
 		{ key: 'size', label: 'T-Shirt/Hoodie Size', type: 'text', visibility: 'private', order: 3 }
 	];
 	assert.deepEqual(fieldSchema.membersVisibleKeys(schema), ['handle']);
-	const shown = DEFAULT_FIELD_SCHEMA.filter((f) => f.visibility === 'members').map((f) => f.key);
+	const shown = DEFAULT_FIELD_SCHEMA.filter(
+		(f) => f.visibility === 'members' && f.role !== 'retired'
+	).map((f) => f.key);
 	assert.deepEqual(fieldSchema.membersVisibleKeys(), shown);
 	assert.ok(!fieldSchema.membersVisibleKeys().includes('phone'), 'the private phone is searchable');
+});
+
+test('a retired members-visible field is kept out of search', () => {
+	const schema: FieldDef[] = [
+		{ key: 'city', label: 'City', type: 'text', visibility: 'members', order: 1 },
+		{
+			key: 'town',
+			label: 'Other place',
+			type: 'text',
+			visibility: 'members',
+			role: 'retired',
+			order: 2
+		}
+	];
+	assert.deepEqual(fieldSchema.membersVisibleKeys(schema), ['city']);
+	assert.equal(fieldSchema.isMembersVisibleKey('town', schema), true, 'storage stays in data');
 });
 
 test('R3: the search function migration 13 installs has no key filter at all', () => {
@@ -187,7 +205,11 @@ test('R7: docs/deployment.md says how migration 13 is applied and what happens o
 			.split(/^## Migrations$/m)[1]
 			?.split(/^#{2,3} /m)[0] ?? '';
 	assert.match(section, /migration 13/i);
-	assert.match(section, /(?:docker compose|\bdc) stop lorem-host/, 'no instruction to stop the app');
+	assert.match(
+		section,
+		/(?:docker compose|\bdc) stop lorem-host/,
+		'no instruction to stop the app'
+	);
 	assert.match(section, /LOREM_WRITERS_STOPPED/, 'the runner guard is not documented');
 	assert.doesNotMatch(
 		section.replace(/\s+/g, ' '),
@@ -198,7 +220,11 @@ test('R7: docs/deployment.md says how migration 13 is applied and what happens o
 	// The snapshot rehearsal needs the header table, which only the build that
 	// converted the one header-keyed database carries, so core's page rehearses
 	// the gated migration against a restored dump instead.
-	assert.match(section, /LOREM_WRITERS_STOPPED=restore_check/, 'no way to rehearse on a restored backup');
+	assert.match(
+		section,
+		/LOREM_WRITERS_STOPPED=restore_check/,
+		'no way to rehearse on a restored backup'
+	);
 });
 
 test('R7: promoted columns derive from the fields that name them', () => {
@@ -211,9 +237,30 @@ test('R7: promoted columns derive from the fields that name them', () => {
 	// Two fields naming one column are joined in schema order.
 	assert.deepEqual(
 		promotedColumns({ lastName: 'Byron', firstName: 'Ada', city: 'London', email: 'a@b.c' }, [
-			{ key: 'firstName', label: 'First', type: 'text', visibility: 'members', column: 'name', order: 1 },
-			{ key: 'lastName', label: 'Last', type: 'text', visibility: 'members', column: 'name', order: 2 },
-			{ key: 'email', label: 'Email', type: 'text', visibility: 'private', column: 'email', order: 3 },
+			{
+				key: 'firstName',
+				label: 'First',
+				type: 'text',
+				visibility: 'members',
+				column: 'name',
+				order: 1
+			},
+			{
+				key: 'lastName',
+				label: 'Last',
+				type: 'text',
+				visibility: 'members',
+				column: 'name',
+				order: 2
+			},
+			{
+				key: 'email',
+				label: 'Email',
+				type: 'text',
+				visibility: 'private',
+				column: 'email',
+				order: 3
+			},
 			{ key: 'city', label: 'City', type: 'text', visibility: 'members', column: 'city', order: 4 }
 		]),
 		{ email: 'a@b.c', name: 'Ada Byron', city: 'London' }

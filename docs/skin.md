@@ -494,7 +494,7 @@ Every other role is optional, and the feature that reads it is off when no field
 | `affiliationOther` | at most one | The forms offer no free-text "Other" affiliation.                                      |
 | `publicProfile`    | at most one | No member can opt in to the public homepage.                                           |
 | `avatar`           | at most one | An uploaded photo is stored, and its URL is not in the export.                         |
-| `retired`          | any number  | Nothing; a retired field is kept and never shown.                                      |
+| `retired`          | any number  | Nothing; a retired field is kept and never shown or searched.                          |
 
 ### Example
 

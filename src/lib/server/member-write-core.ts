@@ -67,7 +67,8 @@ export class MemberWriteError extends Error {
 // An import of a group must take this same statement to order against saves.
 export const GROUP_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('member-write:' || $1::text, 0))`;
 
-export const SELECT_FOR_UPDATE_SQL = `SELECT email::text AS email, ident_subject, data, private_data, name, city
+export const SELECT_FOR_UPDATE_SQL = `SELECT email::text AS email, ident_subject, data, private_data, name, city,
+	        place_id
 	   FROM member
 	  WHERE group_id = $1 AND id = $2 AND status = 'active'
 	  FOR UPDATE`;
@@ -76,6 +77,8 @@ export const UPDATE_SQL = `UPDATE member
 	    SET data = $3::jsonb, private_data = $4::jsonb, name = $5, city = $6
 	  WHERE group_id = $1 AND id = $2`;
 
+export const UPDATE_PLACE_SQL = `UPDATE member SET place_id = $3 WHERE group_id = $1 AND id = $2`;
+
 type LockedRow = {
 	email: string;
 	ident_subject: string | null;
@@ -83,6 +86,7 @@ type LockedRow = {
 	private_data: Record<string, unknown> | null;
 	name: string | null;
 	city: string | null;
+	place_id?: number | null;
 };
 
 type Typed = 'name' | 'city';
@@ -295,9 +299,13 @@ export type UpdateInput = Common & {
 	authority: Authority;
 	writer: 'form' | 'system';
 	allow?: readonly string[];
+	// The member's place (geo_place.id), already checked to exist, or null to
+	// unlink. Absent leaves member.place_id as it is.
+	placeId?: number | null;
 };
 
-// Returns the number of fields changed; 0 writes nothing and audits nothing.
+// Returns the number of fields changed, the place counting as one; 0 writes
+// nothing and audits nothing.
 export async function updateMemberIn(client: Client, u: UpdateInput): Promise<number> {
 	await client.query(GROUP_LOCK_SQL, [u.group.id]);
 	const { rows } = await client.query<LockedRow>(SELECT_FOR_UPDATE_SQL, [u.group.id, u.memberId]);
@@ -332,18 +340,23 @@ export async function updateMemberIn(client: Client, u: UpdateInput): Promise<nu
 			if (urlKeys.includes(k) && !changed.includes(k)) changed.push(k);
 		}
 	}
-	if (!changed.length) return 0;
+	const placeBefore = row.place_id ?? null;
+	const placeMoved = u.placeId !== undefined && u.placeId !== placeBefore;
+	if (!changed.length && !placeMoved) return 0;
 
-	const typed = deriveColumns(next, changed, row);
-	const stored = splitData(next);
-	await client.query(UPDATE_SQL, [
-		u.group.id,
-		u.memberId,
-		JSON.stringify(stored.data),
-		JSON.stringify(stored.privateData),
-		typed.name,
-		typed.city
-	]);
+	if (changed.length) {
+		const typed = deriveColumns(next, changed, row);
+		const stored = splitData(next);
+		await client.query(UPDATE_SQL, [
+			u.group.id,
+			u.memberId,
+			JSON.stringify(stored.data),
+			JSON.stringify(stored.privateData),
+			typed.name,
+			typed.city
+		]);
+	}
+	if (placeMoved) await client.query(UPDATE_PLACE_SQL, [u.group.id, u.memberId, u.placeId]);
 	const diff = auditDiff(changed, current, next, u.recordPrivateValues);
 	await auditIn(client, {
 		...u.actor,
@@ -356,9 +369,12 @@ export async function updateMemberIn(client: Client, u: UpdateInput): Promise<nu
 		targetId: u.memberId,
 		before: diff.before,
 		after: diff.after,
-		meta: diff.redacted.length ? { redacted: diff.redacted } : {}
+		meta: {
+			...(diff.redacted.length ? { redacted: diff.redacted } : {}),
+			...(placeMoved ? { place: { before: placeBefore, after: u.placeId } } : {})
+		}
 	});
-	return changed.length;
+	return changed.length + (placeMoved ? 1 : 0);
 }
 
 export type CreateInput = Common & {
@@ -506,6 +522,9 @@ export type ImportedRow = {
 	privateData: Record<string, unknown>;
 	name: string | null;
 	city: string | null;
+	// The place the row's city resolved to, or null for none. Absent on an
+	// update leaves member.place_id as it is.
+	placeId?: number | null;
 };
 
 // No ON CONFLICT: the import's diff matched every stored address, removed ones
@@ -518,10 +537,18 @@ export async function importInsertIn(
 	row: ImportedRow
 ): Promise<string> {
 	const { rows } = await lockedFor(lock, groupId).query<{ id: string }>(
-		`INSERT INTO member (group_id, email, name, city, data, private_data, status)
-		 VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, 'active')
+		`INSERT INTO member (group_id, email, name, city, data, private_data, status, place_id)
+		 VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, 'active', $7)
 		 RETURNING id`,
-		[groupId, email, row.name, row.city, JSON.stringify(row.data), JSON.stringify(row.privateData)]
+		[
+			groupId,
+			email,
+			row.name,
+			row.city,
+			JSON.stringify(row.data),
+			JSON.stringify(row.privateData),
+			row.placeId ?? null
+		]
 	);
 	return rows[0].id;
 }
@@ -549,6 +576,9 @@ export async function importUpdateIn(
 			status
 		]
 	);
+	if (row.placeId !== undefined) {
+		await lockedFor(lock, groupId).query(UPDATE_PLACE_SQL, [groupId, memberId, row.placeId]);
+	}
 }
 
 // Removal by set difference: every active member whose address is not among

@@ -134,9 +134,18 @@ export const ROLE_CONTROLS = {
 
 // The built-in option lists a single-line field's control can offer, each a
 // select in the profile form. `cities` lists the cities of whatever the
-// `countries` field holds. A field naming none of them is a free-text input,
-// whatever its key or type.
-export const OPTION_SETS = ['countries', 'cities', 'years', 'sizes', 'dialingCodes'] as const;
+// `countries` field holds. `places` is a type-ahead over the GeoNames
+// gazetteer instead (src/lib/server/geo/places.ts): the member picks a place,
+// and the server derives the `countries` field from it. A field naming none of
+// them is a free-text input, whatever its key or type.
+export const OPTION_SETS = [
+	'countries',
+	'cities',
+	'places',
+	'years',
+	'sizes',
+	'dialingCodes'
+] as const;
 
 // Roles the profile form gives no text control: the identity key, the "Other"
 // box (a fixed control), the avatar route's URL and the retired columns.
@@ -534,7 +543,7 @@ function checkFields(fields: readonly SkinField[], issues: SkinIssue[]): void {
 			});
 			return;
 		}
-		if (f.options !== 'countries' && f.options !== 'cities') return;
+		if (f.options !== 'countries' && f.options !== 'cities' && f.options !== 'places') return;
 		const first = selects[f.options];
 		if (first === undefined) return void (selects[f.options] = i);
 		issues.push({
@@ -543,6 +552,16 @@ function checkFields(fields: readonly SkinField[], issues: SkinIssue[]): void {
 			expected: `at most one field with options ${f.options}`
 		});
 	});
+	// Both would write the city and disagree about where the country comes
+	// from: a cities list reads it, a place sets it.
+	if (selects.places !== undefined && selects.cities !== undefined) {
+		const [p, c] = [fields[selects.places], fields[selects.cities]];
+		issues.push({
+			path: `fields[${selects.cities}].options`,
+			found: `"cities" on field "${c.key}" beside "places" on field "${p.key}"`,
+			expected: `one of the two (field "${p.key}" picks a place and derives the country, field "${c.key}" lists the country's cities)`
+		});
+	}
 	if (selects.cities !== undefined && selects.countries === undefined) {
 		issues.push({
 			path: `fields[${selects.cities}].options`,

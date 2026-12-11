@@ -1,0 +1,254 @@
+// The place gazetteer in Postgres: loading the vendored GeoNames snapshot,
+// the picker's search, and turning a member's typed city into a place.
+// Pure: no SvelteKit or $env imports, so the migration engine and the scripts
+// run it over their own client.
+//
+// Nothing here reaches GeoNames or any other service. The snapshot is a file
+// in this repository, read from disk at migration time.
+
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parseSnapshot } from './snapshot';
+
+export type Client = {
+	query(text: string, values?: unknown[]): Promise<{ rows: any[]; rowCount: number | null }>;
+};
+
+export async function rowsOf<R>(client: Client, text: string, values?: unknown[]): Promise<R[]> {
+	return (await client.query(text, values)).rows as R[];
+}
+
+// Relative to the working directory, which is the repository root for every
+// script and test and /app in the image, where the Dockerfile puts the file.
+// The built server bundle has no source tree beside it to resolve against.
+export const GEO_SNAPSHOT_FILE = resolve('src/lib/server/geo/places.tsv.gz');
+
+// Search's folding (searchMembers in members.ts), so a name typed into the
+// picker and a name stored here compare the way member search compares them.
+export const foldSql = (value: string) => `search_unaccent(lower(normalize(${value}, NFC)))`;
+
+export type Place = {
+	id: number;
+	name: string;
+	countryCode: string;
+	countryName: string;
+	admin1Name: string;
+	population: number;
+};
+
+const PLACE_COLUMNS = `p.id, p.name, p.country_code AS "countryCode", p.country_name AS "countryName",
+	p.admin1_name AS "admin1Name", p.population`;
+
+export const placeLabel = (p: Pick<Place, 'name' | 'admin1Name' | 'countryName'>) =>
+	[p.name, p.admin1Name, p.countryName].filter(Boolean).join(', ');
+
+const BATCH = 20_000;
+
+// The name indexes, which the loader drops and rebuilds around its insert:
+// building a trigram index over every name at once takes a fraction of the
+// time keeping it current row by row does. The `place_id` one is there so
+// deleting a place does not scan every name for one still pointing at it.
+const NAME_INDEXES = {
+	geo_place_name_place_idx: '(place_id)',
+	geo_place_name_prefix_idx: '(name_folded text_pattern_ops)',
+	geo_place_name_trgm_idx: 'USING gin (name_folded gin_trgm_ops)'
+};
+export const GEO_NAME_INDEX_SQL = Object.entries(NAME_INDEXES)
+	.map(([name, on]) => `CREATE INDEX IF NOT EXISTS ${name} ON geo_place_name ${on};`)
+	.join('\n');
+
+// Replaces every row of geo_place and geo_place_name with the snapshot's, on
+// the caller's transaction. A place the snapshot still holds keeps its id, so
+// member.place_id survives the reload; one it dropped is deleted, and the
+// foreign key's ON DELETE SET NULL unlinks its members. The names table is
+// truncated, so until the caller commits the picker waits rather than reading
+// a half-loaded list. Returns a line for the migration log.
+export async function loadGeoSnapshot(
+	client: Client,
+	file: string = GEO_SNAPSHOT_FILE
+): Promise<string> {
+	const { date, places } = parseSnapshot(readFileSync(file));
+	await client.query(`DROP TABLE IF EXISTS geo_place_load, geo_name_load`);
+	await client.query(`CREATE TEMP TABLE geo_place_load (LIKE geo_place)`);
+	await client.query(`CREATE TEMP TABLE geo_name_load (place_id integer, name text)`);
+	for (let i = 0; i < places.length; i += BATCH) {
+		const b = places.slice(i, i + BATCH);
+		await client.query(
+			`INSERT INTO geo_place_load
+			 SELECT * FROM unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::text[],
+			                      $6::text[], $7::float8[], $8::float8[], $9::int[])`,
+			[
+				b.map((p) => p.id),
+				b.map((p) => p.name),
+				b.map((p) => p.asciiName),
+				b.map((p) => p.countryCode),
+				b.map((p) => p.countryName),
+				b.map((p) => p.admin1Name),
+				b.map((p) => p.lat),
+				b.map((p) => p.lon),
+				b.map((p) => p.population)
+			]
+		);
+		const ids: number[] = [];
+		const names: string[] = [];
+		for (const p of b) {
+			for (const n of [p.name, p.asciiName, ...p.alternates]) {
+				if (!n) continue;
+				ids.push(p.id);
+				names.push(n);
+			}
+		}
+		await client.query(`INSERT INTO geo_name_load SELECT * FROM unnest($1::int[], $2::text[])`, [
+			ids,
+			names
+		]);
+	}
+	// The indexes are dropped in the names table's own schema, never one an
+	// unqualified name would find further along the search path.
+	const [{ schema }] = await rowsOf<{ schema: string }>(
+		client,
+		`SELECT n.nspname AS schema FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		  WHERE c.oid = 'geo_place_name'::regclass`
+	);
+	await client.query(`TRUNCATE geo_place_name`);
+	for (const name of Object.keys(NAME_INDEXES)) {
+		await client.query(`DROP INDEX IF EXISTS "${schema}".${name}`);
+	}
+	await client.query(
+		`DELETE FROM geo_place g WHERE NOT EXISTS (SELECT 1 FROM geo_place_load l WHERE l.id = g.id)`
+	);
+	await client.query(
+		`INSERT INTO geo_place SELECT * FROM geo_place_load
+		 ON CONFLICT (id) DO UPDATE SET
+		   name = EXCLUDED.name, ascii_name = EXCLUDED.ascii_name,
+		   country_code = EXCLUDED.country_code, country_name = EXCLUDED.country_name,
+		   admin1_name = EXCLUDED.admin1_name, lat = EXCLUDED.lat, lon = EXCLUDED.lon,
+		   population = EXCLUDED.population`
+	);
+	await client.query(
+		`INSERT INTO geo_place_name (place_id, name_folded)
+		 SELECT DISTINCT place_id, ${foldSql('name')} FROM geo_name_load`
+	);
+	await client.query(GEO_NAME_INDEX_SQL);
+	await client.query(`DROP TABLE geo_place_load, geo_name_load`);
+	await client.query(`DELETE FROM geo_snapshot`);
+	await client.query(`INSERT INTO geo_snapshot (snapshot_date, places) VALUES ($1, $2)`, [
+		date,
+		places.length
+	]);
+	return `geo: loaded ${places.length} places from the GeoNames snapshot of ${date}`;
+}
+
+// What the picker may send: two characters once folded, or nothing is asked.
+export const MIN_QUERY = 2;
+export const MAX_RESULTS = 10;
+
+const likePrefix = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`) + '%';
+
+// The picker's answer for typed text: names equal to it, then names starting
+// with it, then (only to fill a short list) names trigram-similar to it, each
+// band biggest place first. A place is listed once, in its best band.
+export async function searchPlaces(
+	client: Client,
+	q: string
+): Promise<{ id: number; label: string }[]> {
+	const text = q.normalize('NFC').trim();
+	if ([...text].length < MIN_QUERY) return [];
+	const folded = await rowsOf<{ f: string }>(client, `SELECT ${foldSql('$1')} AS f`, [text]);
+	const f = folded[0].f;
+	if ([...f].length < MIN_QUERY) return [];
+	const rows = await rowsOf<Place>(
+		client,
+		`SELECT ${PLACE_COLUMNS}
+		   FROM (SELECT place_id, min(CASE WHEN name_folded = $1 THEN 0 ELSE 1 END) AS band
+		           FROM geo_place_name
+		          WHERE name_folded LIKE $2
+		          GROUP BY place_id) m
+		   JOIN geo_place p ON p.id = m.place_id
+		  ORDER BY m.band, p.population DESC, p.id
+		  LIMIT ${MAX_RESULTS}`,
+		[f, likePrefix(f)]
+	);
+	if (rows.length < MAX_RESULTS) {
+		const near = await rowsOf<Place>(
+			client,
+			`SELECT ${PLACE_COLUMNS}
+			   FROM (SELECT DISTINCT place_id FROM geo_place_name
+			          WHERE name_folded % $1 AND NOT (name_folded LIKE $2)) m
+			   JOIN geo_place p ON p.id = m.place_id
+			  WHERE p.id <> ALL ($3::int[])
+			  ORDER BY p.population DESC, p.id
+			  LIMIT ${MAX_RESULTS - rows.length}`,
+			[f, likePrefix(f), rows.map((r) => r.id)]
+		);
+		rows.push(...near);
+	}
+	return rows.map((p) => ({ id: p.id, label: placeLabel(p) }));
+}
+
+export async function findPlace(client: Client, id: number): Promise<Place | null> {
+	const rows = await rowsOf<Place>(
+		client,
+		`SELECT ${PLACE_COLUMNS} FROM geo_place p WHERE p.id = $1`,
+		[id]
+	);
+	return rows[0] ?? null;
+}
+
+// Country names COUNTRIES (src/lib/data/field-options.ts) spells differently
+// from GeoNames' countryInfo.txt, lowercased, to the ISO code. Every other
+// country value is matched against the snapshot's own names.
+const COUNTRY_ALIASES: Record<string, string> = {
+	'cape verde': 'CV',
+	congo: 'CG',
+	'czech republic': 'CZ',
+	'dr congo': 'CD',
+	netherlands: 'NL',
+	palestine: 'PS',
+	'timor-leste': 'TL'
+};
+
+const foldCountry = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim();
+
+// Whether a stored country value names the place's country.
+export function inCountry(p: Pick<Place, 'countryCode' | 'countryName'>, country: string): boolean {
+	const f = foldCountry(country);
+	if (!f) return false;
+	if (Object.hasOwn(COUNTRY_ALIASES, f)) return COUNTRY_ALIASES[f] === p.countryCode;
+	return foldCountry(p.countryName) === f;
+}
+
+// Every place one of whose names folds to the same text as `text`.
+export async function placesNamed(client: Client, text: string): Promise<Place[]> {
+	const t = text.normalize('NFC').trim();
+	if (!t) return [];
+	const rows = await rowsOf<Place>(
+		client,
+		`SELECT ${PLACE_COLUMNS}
+		   FROM geo_place p
+		  WHERE p.id IN (SELECT place_id FROM geo_place_name WHERE name_folded = ${foldSql('$1')})
+		  ORDER BY p.population DESC, p.id`,
+		[t]
+	);
+	return rows;
+}
+
+// The place typed text names, or null. One place by that name is it; among
+// several, the biggest in the given country is, when no other there ties it.
+// A member's current place wins while the text still names it, so a save that
+// leaves the city alone keeps the link a pick made, whatever else shares the
+// name. Anything else is left unlinked rather than guessed.
+export async function resolvePlaceText(
+	client: Client,
+	text: string,
+	hint: { country?: string; currentPlaceId?: number | null } = {}
+): Promise<Place | null> {
+	const named = await placesNamed(client, text);
+	if (named.length <= 1) return named[0] ?? null;
+	const current = named.find((p) => p.id === hint.currentPlaceId);
+	if (current) return current;
+	const here = named.filter((p) => inCountry(p, hint.country ?? ''));
+	if (here.length === 1) return here[0];
+	if (here.length > 1 && here[0].population > here[1].population) return here[0];
+	return null;
+}

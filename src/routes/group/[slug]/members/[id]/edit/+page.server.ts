@@ -4,6 +4,8 @@ import { getMemberById, canEditMember } from '$lib/server/members';
 import {
 	readEditFields,
 	readAffiliations,
+	readPlace,
+	placeFields,
 	saveMemberProfile,
 	formUpdate,
 	formEcho,
@@ -131,9 +133,19 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 				}
 			: null
 	};
+	const places = placeFields();
 	return {
 		...base,
 		fields: readEditFields(member),
+		// The place field's linked place, and whether the last save kept its
+		// text without one.
+		place: places
+			? {
+					field: places.place.name,
+					current: await readPlace(member.id),
+					unmatched: url.searchParams.get('unmatched') === places.place.name
+				}
+			: null,
 		affiliations: {
 			options: AFFILIATIONS.map((a) => ({ key: a.key, label: a.label })),
 			// Which of these controls the skin has a field for.
@@ -217,7 +229,12 @@ export const actions: Actions = {
 				: verdict?.ok && username.trim()
 					? verdict.name
 					: member.id;
-		throw redirect(303, `${groupBase(url.pathname, params.slug)}/members/${ref}`);
+		const profile = `${groupBase(url.pathname, params.slug)}/members/${ref}`;
+		// Saved, but the city matched no place: back to the form, which says so.
+		if (u.unmatchedPlace) {
+			throw redirect(303, `${profile}/edit?unmatched=${encodeURIComponent(u.unmatchedPlace)}`);
+		}
+		throw redirect(303, profile);
 	},
 
 	// An admin frees a name this member retired, so another member may claim it.

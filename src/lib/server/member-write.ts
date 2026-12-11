@@ -44,6 +44,7 @@ export function updateMember(
 		allow?: readonly string[];
 		// More writes to commit or roll back with this one, run after it.
 		also?: (client: Client) => Promise<unknown>;
+		placeId?: number | null;
 	} = {}
 ): Promise<number> {
 	return withTransaction(async (client) => {
@@ -55,6 +56,7 @@ export function updateMember(
 			authority,
 			writer: opts.writer ?? 'form',
 			allow: opts.allow,
+			placeId: opts.placeId,
 			recordPrivateValues: privateValues()
 		});
 		await opts.also?.(client);

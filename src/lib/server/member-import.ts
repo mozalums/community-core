@@ -12,6 +12,7 @@ import {
 	type AuditEntry
 } from './audit-core';
 import {
+	editableFields,
 	isMembersVisibleKey,
 	ownValue,
 	promotedColumns,
@@ -34,6 +35,7 @@ import {
 	type RosterMember
 } from './import-core';
 import { JSON_CELL_PREFIX, STATUS_KEY, encodeCell, parseJsonExact } from './member-export';
+import { resolvePlaceText } from './geo/places';
 import {
 	importInsertIn,
 	importRemoveIn,
@@ -369,6 +371,18 @@ async function writeDiff(
 	}
 ): Promise<void> {
 	const base: AuditBase = { ...actor, groupId: group.id, groupSlug: group.slug, runId: opts.runId };
+	// A row's city is linked to a place as a profile save links typed text with
+	// no pick. The file's text is stored as it is either way, so importing the
+	// same file again changes nothing.
+	const fields = editableFields();
+	const placeKey = fields.find((f) => f.options === 'places')?.key;
+	const countryKey = fields.find((f) => f.options === 'countries')?.key;
+	const placeFor = async (values: Record<string, unknown>): Promise<number | null> => {
+		const text = columnText(ownValue(values, placeKey!)).trim();
+		if (!text) return null;
+		const country = countryKey ? columnText(ownValue(values, countryKey)) : '';
+		return (await resolvePlaceText(client, text, { country }))?.id ?? null;
+	};
 	const specs = (keys: string[]) => keys.map((k) => ({ name: k, private: isPrivateKey(k) }));
 	const fieldAudit = (
 		keys: string[],
@@ -395,7 +409,8 @@ async function writeDiff(
 		const id = await importInsertIn(lock, group.id, a.email.trim(), {
 			...typed,
 			data: stored.data,
-			privateData: stored.privateData
+			privateData: stored.privateData,
+			placeId: placeKey ? await placeFor(values) : null
 		});
 		await auditIn(client, {
 			...base,
@@ -439,7 +454,8 @@ async function writeDiff(
 		const typed = Object.fromEntries(
 			TYPED.map((col) => [col, rebuild.includes(col) ? rebuilt[col] : m[col]])
 		) as Record<TypedColumn, string | null>;
-		await importUpdateIn(lock, group.id, m.id, { ...typed, data, privateData }, status);
+		const placeId = placeKey && touched.has(placeKey) ? await placeFor(values) : undefined;
+		await importUpdateIn(lock, group.id, m.id, { ...typed, data, privateData, placeId }, status);
 		const after = { ...values, [STATUS_KEY]: status ?? m.status };
 		await auditIn(client, {
 			...base,

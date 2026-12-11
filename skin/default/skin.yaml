@@ -29,7 +29,8 @@ fields:
     visibility: members
     role: name
     column: name
-  # Country before city so the edit form's city list has a country to key off.
+  # The country is the picked place's: the edit form shows no control for it,
+  # and the server writes it from the place chosen in `city`.
   - key: country
     label: Country
     type: text
@@ -42,7 +43,7 @@ fields:
     type: text
     visibility: members
     column: city
-    options: cities
+    options: places
     filter: exact
   - key: bio
     label: Bio

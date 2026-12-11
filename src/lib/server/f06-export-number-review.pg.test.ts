@@ -24,6 +24,9 @@ async function migratedCell(json: string): Promise<Snapshot> {
 	const c = await pool!.connect();
 	try {
 		await c.query('BEGIN');
+		// The engine's own lock key: other suites run migrate() concurrently, and
+		// migration 1's CREATE EXTENSION races theirs without it.
+		await c.query('SELECT pg_advisory_xact_lock(4607001)');
 		await c.query('CREATE SCHEMA f06_numeric_review');
 		await c.query('SET LOCAL search_path TO f06_numeric_review, public');
 		for (const m of MIGRATIONS.filter((m) => m.version <= 13)) await c.query(m.sql);

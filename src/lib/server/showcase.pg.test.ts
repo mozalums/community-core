@@ -141,7 +141,7 @@ test(
 	async () => {
 		const m = MIGRATIONS.find((x) => x.name === 'group_showcase_settings');
 		assert.ok(m, 'no showcase migration');
-		assert.equal(m.version, Math.max(...MIGRATIONS.map((x) => x.version)));
+		assert.equal(m.version, 28);
 		const client = await pool!.connect();
 		try {
 			await client.query('BEGIN');

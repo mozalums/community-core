@@ -19,6 +19,7 @@
 		matchDialingCode
 	} from '$lib/data/field-options';
 	import Combobox from '$lib/components/Combobox.svelte';
+	import PlacePicker from '$lib/components/PlacePicker.svelte';
 	import LinksField from '$lib/components/LinksField.svelte';
 	import type { PageData, ActionData } from './$types';
 
@@ -277,6 +278,26 @@
 			<option value="">—</option>
 			{#each withCurrent(COUNTRIES, selectedCountry) as o (o)}<option value={o}>{o}</option>{/each}
 		</select>
+	{:else if f.options === 'places'}
+		<!-- Keyed on the action result so a refused save shows the text it posted.
+		     The canonical group path, which every group answers on. -->
+		{#key form}
+			<PlacePicker
+				id={`f-${f.name}`}
+				name={f.name}
+				label={f.label}
+				value={valueFor(f.name, f.value)}
+				place={own(posted, f.name) === undefined ? data.place?.current : null}
+				endpoint={`/group/${data.group.slug}/places`}
+				required={f.required}
+				class="w-full rounded-md border-gray-300 bg-white text-sm text-black dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
+			/>
+		{/key}
+		{#if data.place?.unmatched && data.place.field === f.name}
+			<p class="mt-1 text-sm text-amber-700 dark:text-amber-400" role="status">
+				Saved. “{f.value}” matched no place on the list, so it was kept as you typed it.
+			</p>
+		{/if}
 	{:else if f.options === 'cities'}
 		<!-- Dependent on the chosen country; Town covers anywhere not in the list. -->
 		<select

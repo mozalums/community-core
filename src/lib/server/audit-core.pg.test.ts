@@ -25,7 +25,9 @@ after(async () => {
 	await pool?.end();
 });
 
-async function rows(where = 'true'): Promise<{ action: string; category: string }[]> {
+// Every row this file writes has a pg.* action. Other files write audit rows
+// into the same table concurrently, so it clears and counts only its own.
+async function rows(where = "action LIKE 'pg.%'"): Promise<{ action: string; category: string }[]> {
 	return (await pool.query(`SELECT action, category FROM audit_event WHERE ${where} ORDER BY id`))
 		.rows;
 }
@@ -45,7 +47,7 @@ async function inTx(fn: (c: pg.PoolClient) => Promise<void>): Promise<void> {
 }
 
 test('pg: a rolled-back transaction leaves no audit row', opts, async () => {
-	await pool.query('DELETE FROM audit_event');
+	await pool.query(`DELETE FROM audit_event WHERE action LIKE 'pg.%'`);
 	await assert.rejects(() =>
 		inTx(async (client) => {
 			await auditIn(client, { category: 'data', action: 'pg.rollback' });
@@ -92,7 +94,7 @@ test(
 	'pg: the prune keeps authz past the content window and removes it past its own',
 	opts,
 	async () => {
-		await pool.query('DELETE FROM audit_event');
+		await pool.query(`DELETE FROM audit_event WHERE action LIKE 'pg.%'`);
 		await seed('content', 100);
 		await seed('authz', 100);
 		await seed('authz', 400);
@@ -104,14 +106,18 @@ test(
 			['authz', 'membership']
 		);
 		assert.equal(
-			(await pool.query(`SELECT 1 FROM audit_event WHERE category = 'authz'`)).rowCount,
+			(
+				await pool.query(
+					`SELECT 1 FROM audit_event WHERE category = 'authz' AND action = 'pg.prune'`
+				)
+			).rowCount,
 			1
 		);
 	}
 );
 
 test('pg: 0 keeps forever', opts, async () => {
-	await pool.query('DELETE FROM audit_event');
+	await pool.query(`DELETE FROM audit_event WHERE action LIKE 'pg.%'`);
 	await seed('content', 5000);
 	await seed('authz', 5000);
 	const r = await pruneAudit(pool, { ...CFG, retentionDays: 0, retentionDaysAuthz: 0 });
@@ -120,7 +126,7 @@ test('pg: 0 keeps forever', opts, async () => {
 });
 
 test('pg: the batch bound holds against the real statement', opts, async () => {
-	await pool.query('DELETE FROM audit_event');
+	await pool.query(`DELETE FROM audit_event WHERE action LIKE 'pg.%'`);
 	await seed('data', 200, 25);
 	const r = await pruneAudit(pool, CFG, { batch: 10 });
 	assert.equal(r.deleted, 25);

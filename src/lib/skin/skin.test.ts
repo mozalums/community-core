@@ -789,6 +789,39 @@ test('R6: an option list or required on a field whose control cannot honor it is
 	);
 });
 
+test('F7 R3: a skin has at most one places field, and never one beside a cities field', () => {
+	const NAME = FIELD('name', ', role: name, column: name');
+	const issues = (yaml: string) => refusal(() => parseSkin(yaml, 'bad.yaml')).issues;
+	assert.ok(parseSkin(withFields(NAME, FIELD('home', ', options: places')), 'skin.yaml'));
+	assert.ok(
+		parseSkin(
+			withFields(NAME, FIELD('land', ', options: countries'), FIELD('town', ', options: places')),
+			'skin.yaml'
+		)
+	);
+	const beside = issues(
+		withFields(
+			NAME,
+			FIELD('land', ', options: countries'),
+			FIELD('town', ', options: places'),
+			FIELD('burg', ', options: cities')
+		)
+	);
+	assert.deepEqual(
+		beside.map((i) => i.path),
+		['fields[3].options']
+	);
+	assert.match(beside[0].found, /field "burg" beside "places" on field "town"/);
+	assert.match(beside[0].expected, /"town".*"burg"/);
+	const twice = issues(
+		withFields(NAME, FIELD('town', ', options: places'), FIELD('home', ', options: places'))
+	);
+	assert.deepEqual(
+		twice.map((i) => [i.path, i.found]),
+		[['fields[2].options', 'a second "places" field (first at fields[1])']]
+	);
+});
+
 test('R6: the default skin declares the controls its editor had, and its phone stays optional', () => {
 	const controls = Object.fromEntries(
 		loadSkinDir(DEFAULT)
@@ -797,7 +830,7 @@ test('R6: the default skin declares the controls its editor had, and its phone s
 	);
 	assert.deepEqual(controls, {
 		country: ['countries', true],
-		city: ['cities', null]
+		city: ['places', null]
 	});
 });
 

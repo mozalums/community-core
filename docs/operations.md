@@ -11,6 +11,7 @@ deploy/run.sh export-members example > roster.csv
 deploy/run.sh import-members example - < roster.csv
 deploy/run.sh prune-audit
 deploy/run.sh change-member-email old@example.org new@example.org
+deploy/run.sh geonames-backfill
 deploy/run.sh --help          # the list, read off scripts/
 ```
 
@@ -27,6 +28,54 @@ deploy/run.sh change-member-email old@example.org new@example.org
 `old@example.org` is the address the account signs in as today. The script moves every group's member row, admin grant and star from it to the new address in one transaction, the same rewrite a member's own change runs, deletes the account's passkeys (whoever holds the lost address may have enrolled one), voids every undo link the account's notices carried and every change link still pending, and records `member.email-changed` audit rows with `operator:change-member-email` as the actor. It refuses, changing nothing, when no member has the old address or when the new one already belongs to a member or an admin. If the account joins a group while the script runs, it stops and says to retry; run it again. No mail is sent: tell the member to sign in by magic link at the new address, and to add a passkey again if they used one.
 
 Sessions under the old address are not deleted, since the script reaches only Postgres. They stop matching any member row or admin grant the moment it commits, so they can see nothing a guest cannot, and they end at their 24-hour lifetime.
+
+## Place snapshot
+
+The [place picker](features.md#place-picker) answers from `src/lib/server/geo/places.tsv.gz`, a GeoNames snapshot committed to the repository, which migration 29 loads into `geo_place` and `geo_place_name` ([data model](data-model.md#places)). The app never downloads it: a deploy loads the bytes a reviewer saw. Refresh it when members report a place missing, or once a year or so; GeoNames adds and corrects places continually, and nothing breaks if you never do.
+
+1. On a development checkout with network access, run `pnpm geo:snapshot`. It downloads `cities500.zip`, `admin1CodesASCII.txt` and `countryInfo.txt` from `https://download.geonames.org/export/dump/`, rewrites the file, and prints the place count, the size and the date it records. It refuses to write a file of 8 MB or more and leaves the old one in place.
+2. Add a migration that loads it, the next version in `src/lib/server/migrations.ts`:
+
+   ```ts
+   {
+   	version: 30,
+   	name: 'geo_snapshot_2027_06',
+   	sql: 'SELECT 1',
+   	run: (client) => loadGeoSnapshot(client)
+   }
+   ```
+
+3. Commit both and deploy as usual. The migrate step spends about 10 seconds on the load and logs `geo: loaded <n> places from the GeoNames snapshot of <date>`. The load is one transaction and empties the name table first, so in a running app the place picker, and any save or CSV import that has to match typed city text to a place, waits for it to commit rather than reading the old rows. The rest of the app keeps answering.
+4. Run the [backfill](#place-backfill). A place the new file no longer holds is deleted, and the members linked to it keep their city text with `place_id` cleared; the backfill relinks the ones it can.
+
+The image carries the file at `src/lib/server/geo/places.tsv.gz` so that `ensureSchema` can load it at boot when the migrate step was skipped; the build output has no other copy.
+
+## Place backfill
+
+Members who saved a city before the picker existed, or whose city an import or a reload left unlinked, have the text and no place. `pnpm geo:backfill` (on a host, `deploy/run.sh geonames-backfill`) links the ones it can be sure of: run it once after deploying the release that adds migration 29, and again after every snapshot refresh.
+
+```bash
+deploy/run.sh geonames-backfill                  # dry run: prints, writes nothing
+deploy/run.sh geonames-backfill --group example  # one group only
+deploy/run.sh geonames-backfill --apply          # write the matches
+```
+
+For each member with a city and no place it reads the member's country field, and links the member when exactly one place in that country has the city as its name or an alternate name, folded as search folds, or when the largest such place is more than ten times the size of the next. It writes only `member.place_id`: the city text and the country stay as the member left them. The country is matched by the snapshot's names and by the spellings the old country list used where they differ ("Czech Republic", "DR Congo", "Netherlands"); a member with no country is never linked.
+
+The output opens with the counts, in members:
+
+```text
+members: 412 matched, 9 ambiguous, 23 unmatched
+ambiguous	3	example: "Cambridge", "United States"
+unmatched	2	example: "Brooklyn", "United States"
+unmatched	1	example: "Pariss", "France"
+dry run: nothing written; pass --apply to link the matched members
+```
+
+- **ambiguous** means several places in that country share the name and none dominates: Cambridge, Massachusetts against Cambridge, Maryland. The member picks theirs on the edit form.
+- **unmatched** means no place in that country has the name: a typo, a neighborhood GeoNames files under its city, a region typed as a city, or a country left blank. Each is the member's own text and stays as it is; an admin or the member fixes it on the edit form, where the picker shows the candidates.
+
+With `--apply` it writes each group in one transaction, under the same group lock a profile save takes, and records one `location.backfill` audit row (category `content`) per group, `meta.linked` holding how many members it linked. A member saved between the dry run and the apply is left alone. If the audit row cannot be written the group's links roll back with it and the script exits non-zero.
 
 ## Backups
 

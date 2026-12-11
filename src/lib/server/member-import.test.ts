@@ -145,6 +145,10 @@ const client: Db = {
 			});
 			return out([]);
 		}
+		// The default skin's city is a place field: the fake gazetteer is empty,
+		// so every city stays unlinked.
+		if (t.startsWith('SELECT p.id')) return out([]);
+		if (t.startsWith('UPDATE member SET place_id')) return out([]);
 		throw new Error(`the fake does not know: ${t.slice(0, 80)}`);
 	}
 };

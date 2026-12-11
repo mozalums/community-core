@@ -135,7 +135,8 @@ export const load: PageServerLoad = async ({ params, locals, parent, url }) => {
 	const filterOf = (f: FieldDef): string | undefined => {
 		const value = filterable.has(f.key) ? filterValueOf(f) : null;
 		if (!value) return undefined;
-		const country = f.options === 'cities' && countryField ? filterValueOf(countryField) : null;
+		const city = f.options === 'cities' || f.options === 'places';
+		const country = city && countryField ? filterValueOf(countryField) : null;
 		return [pair(f, value), ...(country ? [pair(countryField!, country)] : [])].join('&');
 	};
 

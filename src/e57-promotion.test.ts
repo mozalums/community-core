@@ -825,12 +825,14 @@ test(
 				api.seen.every((s) => s.startsWith('Bearer tok ')),
 				api.seen.join('\n')
 			);
+			// GitHub's status=success filter has omitted runs that concluded
+			// success, so the gate filters on the production job alone.
 			assert.ok(
 				api.seen.some(
 					(s) =>
 						/[?&]event=workflow_dispatch/.test(s) &&
 						/[?&]branch=main/.test(s) &&
-						/[?&]status=success/.test(s)
+						!/[?&]status=/.test(s)
 				)
 			);
 

@@ -1151,6 +1151,59 @@ else
 fi
 cleanup
 
+# A rollback request steps production back to the commit the last deploy
+# replaced, and only when the caller named that commit.
+fixture
+first=$(sha "$T/host")
+echo 'merged' >"$T/site-src/MERGED"
+g "$T/site-src" add MERGED
+g "$T/site-src" commit --quiet -m 'on main'
+g "$T/site-src" push --quiet origin main
+second=$(sha "$T/site.git" main)
+forced production "$second"
+forward_rc=$rc
+forced production "rollback $second"
+wrong_rc=$rc
+wrong_out=$(cat "$T/out")
+wrong_at=$(sha "$T/host")
+forced production "rollback $first"
+back_rc=$rc
+back_at=$(sha "$T/host")
+built=$(cat "$T/built-sha")
+forced production "rollback $first"
+again_rc=$rc
+again_out=$(cat "$T/out")
+if ((forward_rc == 0 && wrong_rc == 2 && back_rc == 0 && again_rc == 2)) &&
+	[[ $wrong_out == *"not the requested $second"* && $wrong_at == "$second" ]] &&
+	[[ $back_at == "$first" && $built == "$first" ]] &&
+	[[ $again_out == *"not the requested $first"* && $(sha "$T/host") == "$first" ]]; then
+	ok 'forced command: production rolls back one deploy, only to the commit it names, and no further'
+else
+	bad 'forced command: production rolls back one deploy, only to the commit it names, and no further' \
+		"forward rc=$forward_rc, wrong rc=$wrong_rc at $wrong_at, back rc=$back_rc at $back_at built $built, again rc=$again_rc" \
+		"$wrong_out" "$again_out"
+fi
+cleanup
+
+fixture
+before=$(sha "$T/host")
+tip=$(sha "$T/site.git" main)
+failed=()
+for request in "rollback ${tip:0:39}" "rollback  $tip" "Rollback $tip" "rollback $tip; true" "rollback" "rollback --ref $tip" " rollback $tip"; do
+	: >"$T/docker.log"
+	forced production "$request"
+	((rc == 1)) && out_has "or 'rollback <SHA>', and nothing else" && [[ $(sha "$T/host") == "$before" ]] && [[ ! -s $T/docker.log ]] ||
+		failed+=("request '$request' rc=$rc" "$(cat "$T/out")")
+done
+forced dev "rollback $tip"
+((rc == 1)) && out_has 'the dev key takes no command' || failed+=("dev rollback rc=$rc" "$(cat "$T/out")")
+if ((${#failed[@]} == 0)); then
+	ok 'forced command: a malformed rollback request, or one on the dev key, is refused before anything runs'
+else
+	bad 'forced command: a malformed rollback request, or one on the dev key, is refused before anything runs' "${failed[@]}"
+fi
+cleanup
+
 # An authorized_keys line naming deploy.sh itself, as hosts carried before
 # forced-command.sh, still gets the client's request in SSH_ORIGINAL_COMMAND.
 direct() {
@@ -1189,6 +1242,14 @@ direct "$tip" --yes --ref origin/main
 ((rc == 1)) && out_has 'name different commits' || failed+=("mismatched --ref rc=$rc" "$(cat "$T/out")")
 direct "$tip" --yes --ref "$tip"
 ((rc == 0)) && [[ $(cat "$T/built-sha") == "$tip" ]] || failed+=("matching --ref rc=$rc" "$(cat "$T/out")")
+direct "rollback $tip" --yes --ref "$tip"
+((rc == 1)) && out_has 'is refused with a rollback' || failed+=("rollback with --ref rc=$rc" "$(cat "$T/out")")
+direct "rollback $tip" --yes --rollback --expect "$(tr 0-9a-f 1-9a-f0 <<<"$tip")"
+((rc == 1)) && out_has 'name different commits' || failed+=("rollback with another --expect rc=$rc" "$(cat "$T/out")")
+pinned --yes --expect "$tip"
+((rc == 1)) && out_has '--expect is only meaningful with --rollback' || failed+=("--expect alone rc=$rc" "$(cat "$T/out")")
+pinned --yes --rollback --expect "${tip:0:12}"
+((rc == 1)) && out_has '--expect takes a full commit SHA' || failed+=("short --expect rc=$rc" "$(cat "$T/out")")
 if ((${#failed[@]} == 0)); then
 	ok 'direct key line: a request that is not one full SHA, or that disagrees with --ref or --rollback, is refused before anything runs'
 else

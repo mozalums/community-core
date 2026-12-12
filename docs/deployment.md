@@ -87,10 +87,12 @@ restrict,command="/home/community-dev/dev/core/deploy/forced-command.sh dev" ssh
 
 The first line goes in `community-prod`'s file and the second in `community-dev`'s.
 `dev` refuses any command the client sends and runs `deploy.sh --yes`, so dev deploys `origin/main`.
-`production` takes one commit SHA from `SSH_ORIGINAL_COMMAND`, 40 lowercase hex characters and nothing else, and runs `deploy.sh --yes --ref <sha>`; `deploy.sh` refuses it unless it is reachable from `origin/main`.
+`production` takes one commit SHA from `SSH_ORIGINAL_COMMAND`, 40 lowercase hex characters, and runs `deploy.sh --yes --ref <sha>`; `deploy.sh` refuses it unless it is reachable from `origin/main`.
+It also takes `rollback <sha>` and runs `deploy.sh --yes --rollback --expect <sha>`, which returns to the commit the last deploy replaced only when that commit is `<sha>`, so the key steps production back one deploy and no further.
+Anything else is refused.
 Anything else exits 1 before `deploy.sh` starts.
 `deploy.sh` reads `SSH_ORIGINAL_COMMAND` too, so a key line that names `deploy.sh --yes` directly, as hosts carried before `forced-command.sh`, never deploys a different commit than the one requested.
-An empty request deploys `origin/main` as before; a full SHA deploys that commit; anything else, a request with `--rollback`, or one that differs from `--ref`, exits 1 before anything is fetched.
+An empty request deploys `origin/main` as before; a full SHA deploys that commit; `rollback <sha>` rolls back as `--rollback --expect <sha>` would; anything else, a SHA with `--rollback`, a rollback with `--ref`, or a request that differs from `--ref` or `--expect`, exits 1 before anything is fetched.
 That keeps the commit guarantee while a host is between the two lines; it does not replace installing the lines above, because only `forced-command.sh dev` refuses a SHA sent to the dev key.
 [CI deploys](#ci-deploys) says which workflow job sends what.
 
@@ -327,6 +329,7 @@ deploy/deploy.sh --rollback   # back to the commit it last replaced
 | `-y`, `--yes`       | Do not prompt. Implied when stdin is not a TTY, which is how the CI deploy runs it.                                                                                                                                                                                  |
 | `-n`, `--dry-run`   | Print the plan and exit without changing anything.                                                                                                                                                                                                                   |
 | `--ref REF`         | Deploy `REF` instead of `origin/main`. `REF` must still be reachable from `origin/main`, so it went through review; this picks an older reviewed commit, never an unmerged branch.                                                                                   |
+| `--expect SHA`      | With `--rollback`, refuse (exit 2, nothing changed) unless the commit this script last replaced is `SHA`, a full 40-character SHA. The production key's `rollback <sha>` request sets it, so a caller that chose its target never lands on another.                  |
 | `--rollback`        | Redeploy the commit this script last replaced. Code only: the schema stays.                                                                                                                                                                                          |
 | `--no-migrate`      | Skip the migration step. Only when the schema is known current: nothing gates the deploy on it, and `ensureSchema` at boot logs a failure and serves anyway. Refused on dev (exit 1), whose deploy resets the data only after a migration.                           |
 | `--no-verify`       | Skip the checks after the health wait: the build-commit comparison and the gate assertion in both directions. The deploy then exits 0 on a healthy container that may be the previous image or serving with the gate open. Not recommended. Refused on dev (exit 1). |

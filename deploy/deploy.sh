@@ -182,6 +182,8 @@ DRY_RUN=0
 DO_MIGRATE=1
 DO_VERIFY=1
 ROLLBACK=0
+# The commit a rollback must land on, when the caller named one.
+EXPECT=''
 QUIET=0
 GATE_ON=0
 CHECK_ISOLATION=0
@@ -228,6 +230,8 @@ Options:
       --ref REF     Deploy REF instead of origin/main. Must be reachable
                     from origin/main, so it still went through review.
       --rollback    Redeploy the commit this script last replaced.
+      --expect SHA  With --rollback: refuse unless that commit is SHA, so a
+                    caller who chose the target never lands somewhere else.
       --no-migrate  Skip the migration step. Only when you know the schema
                     is already current; the app will not tell you if it is not.
                     Refused on dev, whose deploy resets the data afterward.
@@ -258,6 +262,11 @@ while [[ $# -gt 0 ]]; do
 			shift
 			;;
 		--rollback) ROLLBACK=1 ;;
+		--expect)
+			[[ $# -ge 2 ]] || die $E_USAGE "--expect needs a value." "Example: --expect <40-character SHA>"
+			EXPECT=$2
+			shift
+			;;
 		--no-migrate) DO_MIGRATE=0 ;;
 		--no-verify) DO_VERIFY=0 ;;
 		--check-isolation) CHECK_ISOLATION=1 ;;
@@ -279,10 +288,19 @@ done
 # exit 0 as that commit deployed. So a request is honored or refused here as
 # well, never ignored, whichever line the host carries.
 ssh_request=${SSH_ORIGINAL_COMMAND-}
-if [[ -n $ssh_request ]]; then
+if [[ $ssh_request =~ ^rollback\ ([0123456789abcdef]{40})$ ]]; then
+	((REF_GIVEN)) && die $E_USAGE \
+		"--ref $REF is refused with a rollback in SSH_ORIGINAL_COMMAND: a rollback returns to the recorded commit." \
+		"Nothing was changed."
+	[[ -z $EXPECT || $EXPECT == "${BASH_REMATCH[1]}" ]] || die $E_USAGE \
+		"--expect $EXPECT and SSH_ORIGINAL_COMMAND $ssh_request name different commits." \
+		"Nothing was changed."
+	ROLLBACK=1
+	EXPECT=${BASH_REMATCH[1]}
+elif [[ -n $ssh_request ]]; then
 	[[ $ssh_request =~ ^[0123456789abcdef]{40}$ ]] || die $E_USAGE \
-		"SSH_ORIGINAL_COMMAND is set and is not a full commit SHA, so the commit to deploy is unknown." \
-		"A deploy key sends one 40-character lowercase SHA or no command at all. Nothing was changed."
+		"SSH_ORIGINAL_COMMAND is set and is not a full commit SHA or 'rollback <SHA>', so the commit to deploy is unknown." \
+		"A deploy key sends one 40-character lowercase SHA, 'rollback <SHA>', or no command at all. Nothing was changed."
 	((ROLLBACK)) && die $E_USAGE \
 		"--rollback is refused with a commit in SSH_ORIGINAL_COMMAND: the two name different commits." \
 		"Nothing was changed."
@@ -290,6 +308,12 @@ if [[ -n $ssh_request ]]; then
 		"--ref $REF and SSH_ORIGINAL_COMMAND $ssh_request name different commits." \
 		"Nothing was changed."
 	REF=$ssh_request
+fi
+
+if [[ -n $EXPECT ]]; then
+	((ROLLBACK)) || die $E_USAGE "--expect is only meaningful with --rollback." "Nothing was changed."
+	[[ $EXPECT =~ ^[0123456789abcdef]{40}$ ]] || die $E_USAGE \
+		"--expect takes a full commit SHA, 40 lowercase hex characters." "Nothing was changed."
 fi
 
 # A dev deploy ends by emptying the database, and only a build that migrated the
@@ -950,6 +974,12 @@ resolve_target() {
 			"This script writes $PRIOR_FILE whenever a deploy moves the work tree."
 		git cat-file -e "${TARGET}^{commit}" 2>/dev/null || die $E_PRECONDITION \
 			"Recorded commit $TARGET is not in this repository."
+		# The caller chose its target from what this host ran before; a record
+		# that has since moved, such as after a second deploy or rollback, would
+		# otherwise send it somewhere it never looked at.
+		[[ -z $EXPECT || $(git rev-parse "${TARGET}^{commit}") == "$EXPECT" ]] || die $E_PRECONDITION \
+			"The commit this host last replaced is $TARGET, not the requested $EXPECT." \
+			"Nothing was changed. Refresh what production ran before and choose again."
 		return
 	fi
 

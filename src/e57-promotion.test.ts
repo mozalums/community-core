@@ -709,3 +709,218 @@ test(
 		assert.match(promote, /\/healthz/);
 	}
 );
+
+// ---------------------------------------------------------------------------
+// Rollback
+// ---------------------------------------------------------------------------
+
+test("E57 R4: the production key's rollback request runs deploy.sh --rollback checked against its commit", () => {
+	const run = forcedCommand();
+	const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+	assert.deepEqual(run('production', `rollback ${sha}`).args, [
+		'--yes',
+		'--rollback',
+		'--expect',
+		sha
+	]);
+	for (const bad of [
+		'rollback',
+		`rollback ${sha.slice(0, 39)}`,
+		`rollback  ${sha}`,
+		` rollback ${sha}`,
+		`Rollback ${sha}`,
+		`rollback ${sha.toUpperCase()}`,
+		`rollback ${sha}\n`,
+		`rollback ${sha};id`,
+		`rollback --ref ${sha}`
+	]) {
+		const r = run('production', bad);
+		assert.equal(r.status, 1, JSON.stringify(bad));
+		assert.equal(r.args, null, `${JSON.stringify(bad)} reached deploy.sh`);
+	}
+	const dev = run('dev', `rollback ${sha}`);
+	assert.equal(dev.status, 1);
+	assert.equal(dev.args, null);
+});
+
+test(
+	'E57 R3: a rollback is a dispatch input that production reads with no more than actions: read',
+	{ skip: noStarter },
+	() => {
+		const dispatch = ci.on.workflow_dispatch as {
+			inputs: Record<string, { required?: boolean; type?: string; default?: unknown }>;
+		};
+		assert.deepEqual(
+			{ ...dispatch.inputs.rollback, description: undefined },
+			{ description: undefined, required: false, type: 'boolean', default: false }
+		);
+		assert.deepEqual(ci.jobs.production.permissions, { contents: 'read', actions: 'read' });
+		for (const name of ['Promotion allowed?', 'Deploy'])
+			assert.equal(step(ci.jobs.production, name).env?.ROLLBACK, '${{ inputs.rollback }}');
+		assert.deepEqual(secretsIn({ steps: [step(ci.jobs.production, 'Promotion allowed?')] }), []);
+	}
+);
+
+/** GitHub's run and job lists for the gate, recording each request's path and token. */
+async function actionsServer(
+	runs: () => { status: number; body: unknown },
+	jobs: (id: string) => unknown
+): Promise<{ url: string; server: Server; seen: string[] }> {
+	const seen: string[] = [];
+	const server = createServer((req, res) => {
+		seen.push(`${req.headers.authorization} ${req.url}`);
+		const listed = req.url?.match(/^\/repos\/org\/site\/actions\/workflows\/ci\.yml\/runs\?/);
+		const run = req.url?.match(/^\/repos\/org\/site\/actions\/runs\/(\d+)\/jobs\?/);
+		if (listed) {
+			const r = runs();
+			res.writeHead(r.status).end(JSON.stringify(r.body));
+		} else if (run) res.end(JSON.stringify(jobs(run[1])));
+		else res.writeHead(404).end();
+	});
+	await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+	const { port } = server.address() as { port: number };
+	return { url: `http://127.0.0.1:${port}`, server, seen };
+}
+
+test(
+	'E57 R3: a rollback passes the gate only for a commit on main that an earlier production deploy on main ran',
+	{ skip: noStarter },
+	async () => {
+		const gate = step(ci.jobs.production, 'Promotion allowed?').run ?? '';
+		const { first, main, off, runner } = siteFixture();
+		type Listed = { id: number; head_branch: string; display_title: string };
+		let listed: Listed[] = [];
+		let status = 200;
+		const production: Record<string, string> = {};
+		const api = await actionsServer(
+			() => ({ status, body: { workflow_runs: listed } }),
+			(id) => ({
+				jobs: [
+					{ name: 'check', conclusion: 'success' },
+					{ name: 'production', conclusion: production[id] ?? 'success' }
+				]
+			})
+		);
+		// Dev serves main, which a rollback leaves; the gate must not ask it.
+		const dev = await devServer(() => `ok ${main}`);
+		try {
+			const rollback = (commit: string, value = 'true') =>
+				bash(gate, runner, {
+					COMMIT: commit,
+					ROLLBACK: value,
+					DEV_URL: dev.url,
+					GH_TOKEN: 'tok',
+					API: api.url,
+					REPO: 'org/site'
+				});
+
+			listed = [
+				{ id: 12, head_branch: 'main', display_title: `Promote ${main}` },
+				{ id: 11, head_branch: 'main', display_title: `Promote ${first}` }
+			];
+			let r = await rollback(first);
+			assert.equal(r.status, 0, r.out);
+			assert.match(r.out, new RegExp(`rolling back production to ${first}: .* by run 11`));
+			assert.ok(
+				api.seen.every((s) => s.startsWith('Bearer tok ')),
+				api.seen.join('\n')
+			);
+			// GitHub's status=success filter has omitted runs that concluded
+			// success, so the gate filters on the production job alone.
+			assert.ok(
+				api.seen.some(
+					(s) =>
+						/[?&]event=workflow_dispatch/.test(s) &&
+						/[?&]branch=main/.test(s) &&
+						!/[?&]status=/.test(s)
+				)
+			);
+
+			listed = [{ id: 13, head_branch: 'main', display_title: `Roll back ${first}` }];
+			r = await rollback(first);
+			assert.equal(r.status, 0, r.out);
+
+			for (const [why, runs, skip] of [
+				[
+					'no deploy of it',
+					[{ id: 12, head_branch: 'main', display_title: `Promote ${main}` }],
+					''
+				],
+				[
+					'dispatched from another branch',
+					[{ id: 14, head_branch: 'topic', display_title: `Promote ${first}` }],
+					''
+				],
+				[
+					'its production job skipped',
+					[{ id: 15, head_branch: 'main', display_title: `Promote ${first}` }],
+					'15'
+				],
+				[
+					'a title naming a longer string',
+					[{ id: 16, head_branch: 'main', display_title: `Promote ${first}x` }],
+					''
+				]
+			] as const) {
+				listed = [...runs];
+				if (skip) production[skip] = 'skipped';
+				r = await rollback(first);
+				assert.notEqual(r.status, 0, why);
+				assert.match(r.out, /::error::No successful production deploy of/, why);
+			}
+
+			listed = [{ id: 11, head_branch: 'main', display_title: `Promote ${off}` }];
+			r = await rollback(off);
+			assert.notEqual(r.status, 0);
+			assert.match(r.out, new RegExp(`::error::${off} is not on origin/main`));
+
+			status = 502;
+			r = await rollback(first);
+			assert.notEqual(r.status, 0);
+			assert.match(r.out, /::error::The promotion history could not be read/);
+			status = 200;
+
+			r = await rollback(main, 'yes');
+			assert.notEqual(r.status, 0);
+			assert.match(r.out, /::error::The rollback input is 'yes', not true or false/);
+
+			// Without a rollback the dev check still decides.
+			r = await rollback(first, 'false');
+			assert.notEqual(r.status, 0);
+			assert.match(r.out, new RegExp(`Dev reports 'ok ${main}', not 'ok ${first}'`));
+		} finally {
+			api.server.close();
+			dev.server.close();
+		}
+	}
+);
+
+test(
+	'E57 R3: the deploy step sends "rollback <commit>" for a rollback and the bare commit otherwise',
+	{ skip: noStarter || (process.platform === 'win32' && 'the deploy step needs bash') },
+	async () => {
+		const deploy = step(ci.jobs.production, 'Deploy').run ?? '';
+		const dir = tmp();
+		mkdirSync(join(dir, 'core/deploy'), { recursive: true });
+		writeFileSync(
+			join(dir, 'core/deploy/ci-deploy.sh'),
+			`#!/bin/sh\nfor a; do last=$a; done\nprintf '%s' "$last" > "${dir}/request"\n`
+		);
+		chmodSync(join(dir, 'core/deploy/ci-deploy.sh'), 0o755);
+		const send = async (rollback: string) => {
+			const r = await bash(deploy, dir, {
+				HOME: dir,
+				COMMIT,
+				ROLLBACK: rollback,
+				KEY: 'k',
+				HOST: 'h',
+				KNOWN_HOSTS: 'h ssh-ed25519 x',
+				DEPLOY_USER: ''
+			});
+			assert.equal(r.status, 0, r.out);
+			return readFileSync(join(dir, 'request'), 'utf8');
+		};
+		assert.equal(await send('true'), `rollback ${COMMIT}`);
+		assert.equal(await send('false'), COMMIT);
+	}
+);

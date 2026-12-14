@@ -83,9 +83,11 @@
 	</form>
 	<p class="text-sm text-gray-500 dark:text-neutral-400">
 		An admin reaches every admin page. A moderator reaches only the membership requests and the
-		directory. The address does not need to have signed in yet: the grant applies the first time it
-		does. Accounts listed in <code>ADMIN_SUBJECTS</code> administer every group whether or not they
-		are listed here. Revoking one of them removes only this group's grant; the
+		directory. Both must be active members of this group: the address has to match a member on the
+		roster. It does not need to have signed in yet; the grant applies the first time it does. A
+		grant whose holder is not on the roster is flagged in the list below, and can still be revoked.
+		Accounts listed in <code>ADMIN_SUBJECTS</code> administer every group whether or not they are
+		listed here. Revoking one of them removes only this group's grant; the
 		<code>ADMIN_SUBJECTS</code> entry keeps them in until it is removed from the server's environment.
 	</p>
 
@@ -102,7 +104,16 @@
 			{#each data.admins as a (a.subject)}
 				<li class="flex items-center justify-between gap-4 p-4">
 					<div class="min-w-0">
-						<p class="truncate font-medium">{label(a)}</p>
+						<p class="truncate font-medium">
+							{label(a)}
+							{#if !a.member}
+								<span
+									class="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-normal text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+								>
+									Not a member
+								</span>
+							{/if}
+						</p>
 						<p class="text-xs text-gray-500 dark:text-neutral-400">
 							{a.role === 'moderator' ? 'Moderator' : 'Admin'} · Since {new Date(
 								a.createdAt

@@ -40,7 +40,7 @@ mock.module('$lib/server/avatars', {
 	}
 });
 
-const { searchMembers, searchTokens } = await import('./members');
+const { searchMembers, searchTokens, resolveMember } = await import('./members');
 
 test('a query is NFKC-folded, lowercased and split, and wordless tokens drop', () => {
 	assert.deepEqual(searchTokens('José 🚗'), ['josé']);
@@ -326,4 +326,26 @@ test('the comment above the tenure clause states the open-bound rule', () => {
 		/at least one bound must be a valid year/,
 		'at least one valid bound is required'
 	);
+});
+
+test('F10 R10: resolveMember with a db reads on it, and with bind false never binds', async () => {
+	reset(() => []);
+	const onTx: Call[] = [];
+	const row = { id: 'm-1', email: 'casey@example.org', ident_subject: null, data: {} };
+	const tx = {
+		query: async (sql: string, params: unknown[]) => {
+			onTx.push({ sql, params });
+			return { rows: /AND email = \$2/.test(sql) ? [row] : [] };
+		}
+	};
+	const got = await resolveMember('g', 'casey@example.org', 'email:casey@example.org', {
+		bind: false,
+		db: tx as never
+	});
+	assert.equal(got.member?.id, 'm-1');
+	assert.equal(got.firstLogin, false);
+	assert.equal(got.member?.identSubject ?? null, null, 'the lookup bound a subject');
+	assert.deepEqual(calls, [], 'the lookup left the transaction for the pool');
+	assert.equal(onTx.length, 2);
+	assert.ok(onTx.every((c) => /^\s*SELECT/.test(c.sql)));
 });

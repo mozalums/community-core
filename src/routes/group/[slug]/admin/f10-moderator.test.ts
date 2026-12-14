@@ -54,6 +54,10 @@ function adminSql(text: string, v: unknown[]) {
 		const adminOnly = /AND role = 'admin'/.test(text);
 		return ok(g && (!adminOnly || g.role === 'admin') ? [{ one: 1 }] : []);
 	}
+	if (/^\s*SELECT ident_subject, email, role FROM group_admin[\s\S]*FOR UPDATE/.test(text)) {
+		const g = admins.get(String(v[1]));
+		return ok(g ? [{ ident_subject: String(v[1]), email: g.email, role: g.role }] : []);
+	}
 	if (/^\s*SELECT role FROM group_admin/.test(text)) {
 		if (failRoleLookup) throw new Error('connect ECONNREFUSED 10.0.0.5:5432');
 		const g = admins.get(String(v[1]));
@@ -124,12 +128,30 @@ mock.module('$lib/server/audit', {
 		})
 	}
 });
+// The member table as resolveMember reads it: by subject, then by address
+// (citext, so case-insensitive), active rows of the given group only, binding
+// an unbound row's subject unless the caller passes `bind: false`.
+type Row = { group: string; email: string; subject: string | null; status: string };
+const roster: Row[] = [];
+const OTHER_GROUP = '00000000-0000-4000-8000-0000000000f2';
+const lookups: { bind: boolean; inTx: boolean }[] = [];
 mock.module('$lib/server/members', {
 	namedExports: {
-		resolveMember: async (_g: string, _e: string, subject: string) => ({
-			member: subject === MEMBER.subject ? { id: 'm-member', email: MEMBER.email } : null,
-			firstLogin: false
-		}),
+		resolveMember: async (
+			groupId: string,
+			email: string | null,
+			subject: string | null,
+			{ bind = true, db: tx }: { bind?: boolean; db?: unknown } = {}
+		) => {
+			lookups.push({ bind, inTx: tx !== undefined });
+			const live = roster.filter((r) => r.group === groupId && r.status === 'active');
+			const row =
+				(subject && live.find((r) => r.subject === subject)) ||
+				(email && live.find((r) => r.email.toLowerCase() === email.toLowerCase()));
+			if (!row) return { member: null, firstLogin: false };
+			if (bind && subject && !row.subject) row.subject = subject;
+			return { member: { id: `m-${row.email}`, email: row.email }, firstLogin: false };
+		},
 		setSourceRow: () => assert.fail('the sheet was reached')
 	}
 });
@@ -194,6 +216,14 @@ const { default: AdminNav } = await import('./+layout.svelte');
 const { default: AccessPage } = await import('./access/+page.svelte');
 
 beforeEach(() => {
+	roster.length = 0;
+	roster.push(
+		{ group: GROUP.id, email: ADMIN.email, subject: ADMIN.subject, status: 'active' },
+		{ group: GROUP.id, email: MEMBER.email, subject: MEMBER.subject, status: 'active' },
+		{ group: GROUP.id, email: 'helper@example.org', subject: null, status: 'active' },
+		{ group: GROUP.id, email: 'peer@example.org', subject: null, status: 'active' }
+	);
+	lookups.length = 0;
 	admins.clear();
 	admins.set(ADMIN.subject, { email: ADMIN.email, role: 'admin', created_at: new Date() });
 	admins.set(MOD.subject, { email: MOD.email, role: 'moderator', created_at: new Date() });
@@ -614,4 +644,160 @@ test('F10 R8: data-model.md documents group_admin.role', () => {
 		model,
 		/`role` \(text, `NOT NULL`, default `admin`.*`admin` or `moderator`; migration 30\)/
 	);
+});
+
+// ---------------------------------------------------------------------------
+// Requirements 10, 11 and 13: every community role is held by a member
+// ---------------------------------------------------------------------------
+
+type Failure = { status: number; data: { error: string } };
+const NOT_MEMBER = /is not an active member of this group/;
+
+// No row, a removed row, and an active row in another group: none is an active
+// member of this group.
+function seedOutsiders() {
+	roster.push(
+		{ group: GROUP.id, email: 'gone@example.org', subject: null, status: 'removed' },
+		{ group: OTHER_GROUP, email: 'elsewhere@example.org', subject: null, status: 'active' }
+	);
+	return ['nobody@example.org', 'gone@example.org', 'elsewhere@example.org'];
+}
+
+test('F10 R10 R13: a grant to a non-member is refused for either role, writing nothing', async () => {
+	for (const email of seedOutsiders()) {
+		for (const role of ['admin', 'moderator']) {
+			const res = (await access.actions.grant(event('access', ADMIN, { email, role }))) as Failure;
+			assert.equal(res.status, 400, `${email} as ${role}`);
+			assert.match(res.data.error, NOT_MEMBER);
+			assert.ok(res.data.error.includes(email), 'the refusal does not name the address');
+			assert.ok(!admins.has(`email:${email}`), `${email} was granted`);
+		}
+	}
+	assert.deepEqual(db.audits, []);
+	// R13: the refused grants bound no subject to the removed or foreign rows.
+	assert.deepEqual(
+		roster.filter((r) => r.email !== ADMIN.email && r.email !== MEMBER.email).map((r) => r.subject),
+		[null, null, null, null]
+	);
+	assert.ok(lookups.length > 0 && lookups.every((l) => !l.bind && l.inTx), JSON.stringify(lookups));
+});
+
+test('F10 R10 R13: a role change on a non-member grant is refused, writing nothing', async () => {
+	for (const email of seedOutsiders()) {
+		admins.set(`email:${email}`, { email, role: 'moderator', created_at: new Date() });
+		const res = (await access.actions.setRole(
+			event('access', ADMIN, { subject: `email:${email}`, role: 'admin' })
+		)) as Failure;
+		assert.equal(res.status, 400, email);
+		assert.match(res.data.error, NOT_MEMBER);
+		assert.ok(res.data.error.includes(email));
+		assert.equal(admins.get(`email:${email}`)?.role, 'moderator', `${email} was promoted`);
+	}
+	// A grant row with no email column is checked by the address in its subject.
+	admins.set('email:nobody@example.org', { email: null, role: 'admin', created_at: new Date() });
+	const res = (await access.actions.setRole(
+		event('access', ADMIN, { subject: 'email:nobody@example.org', role: 'moderator' })
+	)) as Failure;
+	assert.equal(res.status, 400);
+	assert.equal(admins.get('email:nobody@example.org')?.role, 'admin');
+	assert.deepEqual(db.audits, []);
+	assert.ok(lookups.every((l) => !l.bind && l.inTx));
+});
+
+test('F10 R10 R13: a grant and a role change for an active member go through, matched case-insensitively and unbound', async () => {
+	roster.push({ group: GROUP.id, email: 'Casey@Example.ORG', subject: null, status: 'active' });
+	const granted = (await access.actions.grant(
+		event('access', ADMIN, { email: ' CASEY@example.org ', role: 'moderator' })
+	)) as { message: string };
+	assert.match(granted.message, /casey@example\.org is now a moderator/);
+	assert.equal(admins.get('email:casey@example.org')?.role, 'moderator');
+	const changed = (await access.actions.setRole(
+		event('access', ADMIN, { subject: 'email:casey@example.org', role: 'admin' })
+	)) as { message: string };
+	assert.match(changed.message, /now an admin/);
+	assert.equal(admins.get('email:casey@example.org')?.role, 'admin');
+	assert.equal(
+		roster.find((r) => r.email === 'Casey@Example.ORG')?.subject,
+		null,
+		'the grant bound a subject'
+	);
+	assert.deepEqual(
+		audits().map((a) => a.action),
+		['group-admin.granted', 'group-admin.role-changed']
+	);
+});
+
+test('F10 R10 R11 R13: revoking a non-member grant succeeds', async () => {
+	admins.set('email:stale@example.org', {
+		email: 'stale@example.org',
+		role: 'admin',
+		created_at: new Date()
+	});
+	const res = (await access.actions.revoke(
+		event('access', ADMIN, { subject: 'email:stale@example.org' })
+	)) as { message: string };
+	assert.match(res.message, /stale@example\.org is no longer an admin/);
+	assert.ok(!admins.has('email:stale@example.org'));
+	assert.deepEqual(
+		audits().map((a) => [a.action, a.targetSubject, a.meta]),
+		[['group-admin.revoked', 'email:stale@example.org', { role: 'admin' }]]
+	);
+});
+
+test('F10 R11 R13: Admin access marks a non-member grant "Not a member" and leaves a member\'s unmarked', async () => {
+	admins.set('email:stale@example.org', {
+		email: 'stale@example.org',
+		role: 'admin',
+		created_at: new Date()
+	});
+	const data = (await access.load(event('access', ADMIN))) as {
+		admins: { subject: string; member: boolean }[];
+	};
+	assert.deepEqual(
+		data.admins.map((a) => [a.subject, a.member]),
+		[
+			[ADMIN.subject, true],
+			[MOD.subject, false],
+			['email:stale@example.org', false]
+		]
+	);
+	assert.equal(roster.find((r) => r.email === ADMIN.email)?.subject, ADMIN.subject);
+	assert.ok(lookups.every((l) => !l.bind));
+	const html = render(AccessPage, {
+		props: { data: { ...data, group: GROUP, self: ADMIN.subject }, form: null } as never
+	}).body;
+	const item = (email: string) =>
+		html.split('<li').find((li) => li.includes(email)) ?? assert.fail(`${email} not listed`);
+	assert.match(item('stale@example.org'), /Not a member/);
+	assert.match(item('mod@example.org'), /Not a member/);
+	assert.doesNotMatch(item('admin@example.org'), /Not a member/);
+	assert.match(item('stale@example.org'), /\?\/revoke/);
+});
+
+test('F10 R10 R13: an ADMIN_SUBJECTS operator with no member row passes requireGroupAdmin and can grant', async () => {
+	assert.equal(
+		roster.some((r) => r.email === SUPER.email),
+		false
+	);
+	assert.equal(
+		(await requireGroupAdmin({ slug: 'moz' }, { user: SUPER } as App.Locals)).id,
+		GROUP.id
+	);
+	assert.equal(await statusOf(() => access.load(event('access', SUPER))), 200);
+	const res = (await access.actions.grant(
+		event('access', SUPER, { email: 'helper@example.org', role: 'moderator' })
+	)) as { message: string };
+	assert.match(res.message, /now a moderator/);
+	assert.deepEqual(
+		audits().map((a) => [a.action, a.actor]),
+		[['group-admin.granted', SUPER.subject]]
+	);
+});
+
+test('F10 R12: features.md Admin access states the membership rule and the operator exception', () => {
+	const accessDoc = section(doc('docs/features.md'), 'Admin access');
+	assert.match(accessDoc, /not an active member of this group/);
+	assert.match(accessDoc, /`ADMIN_SUBJECTS` is how .* without being a member/);
+	assert.match(accessDoc, /Not a member/);
+	assert.match(accessDoc, /[Rr]evoking is never refused/);
 });

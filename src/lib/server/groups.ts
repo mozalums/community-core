@@ -295,6 +295,29 @@ export async function changeGroupAdminRole(
 	return r ? { subject: r.ident_subject, email: r.email, from: r.from } : null;
 }
 
+// The grant as it stands, read under the caller's transaction so a check made
+// on it holds until the change commits.
+export async function findGroupAdminGrant(
+	db: Pick<pg.PoolClient, 'query'>,
+	groupId: string,
+	subject: string
+): Promise<{ subject: string; email: string | null; role: GroupRole } | null> {
+	const { rows } = await db.query<{ ident_subject: string; email: string | null; role: GroupRole }>(
+		`SELECT ident_subject, email, role FROM group_admin
+		  WHERE group_id = $1 AND ident_subject = $2 FOR UPDATE`,
+		[groupId, subject]
+	);
+	const r = rows[0];
+	return r ? { subject: r.ident_subject, email: r.email, role: r.role } : null;
+}
+
+// The address a grant names: its email column, or the address inside an
+// `email:` subject for a row written before the column was filled.
+export function grantEmail(grant: { subject: string; email: string | null }): string | null {
+	if (grant.email) return grant.email;
+	return grant.subject.startsWith('email:') ? grant.subject.slice('email:'.length) : null;
+}
+
 // The removed row, or null when there was none to remove.
 export async function revokeGroupAdmin(
 	db: Pick<pg.PoolClient, 'query'>,

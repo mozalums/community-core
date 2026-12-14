@@ -1,3 +1,4 @@
+import type pg from 'pg';
 import { query } from '$lib/server/postgres';
 import type { AuditEntry } from '$lib/server/audit-core';
 import { log } from '$lib/server/log';
@@ -174,14 +175,18 @@ export async function countPublicMembers(groupId: string): Promise<number> {
 // subject yet, bind it so subsequent logins resolve by subject directly, and
 // report `firstLogin: true` for that one request — the binding only happens
 // once, so callers use it to send a brand-new member to their profile.
+// `db` runs the lookups on a caller's transaction; pass it only with
+// `bind: false`, since the bind writes through a transaction of its own.
 export async function resolveMember(
 	groupId: string,
 	email: string | null | undefined,
 	subject: string | null | undefined,
-	{ bind = true }: { bind?: boolean } = {}
+	{ bind = true, db }: { bind?: boolean; db?: Pick<pg.PoolClient, 'query'> } = {}
 ): Promise<{ member: Member | null; firstLogin: boolean }> {
+	const read = <R extends pg.QueryResultRow>(text: string, params: unknown[]) =>
+		db ? db.query<R>(text, params) : query<R>(text, params);
 	if (subject) {
-		const bySubject = await query<MemberRow>(
+		const bySubject = await read<MemberRow>(
 			`SELECT ${SELECT_COLS} FROM member
 			  WHERE group_id = $1 AND ident_subject = $2 AND status = 'active'`,
 			[groupId, subject]
@@ -190,7 +195,7 @@ export async function resolveMember(
 	}
 
 	if (email) {
-		const byEmail = await query<MemberRow>(
+		const byEmail = await read<MemberRow>(
 			`SELECT ${SELECT_COLS} FROM member
 			  WHERE group_id = $1 AND email = $2 AND status = 'active'`,
 			[groupId, email]

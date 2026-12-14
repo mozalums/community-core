@@ -6,10 +6,13 @@ import {
 	changeGroupAdminRole,
 	adminSubjectFor,
 	lockAdminChange,
+	findGroupAdminGrant,
+	grantEmail,
 	isGroupRole,
 	type GroupRole
 } from '$lib/server/groups';
 import { isAdmin } from '$lib/server/admin';
+import { resolveMember } from '$lib/server/members';
 import { requireGroupAdmin } from '$lib/server/route-guards';
 import { withTransaction } from '$lib/server/postgres';
 import { auditIn, actorOf } from '$lib/server/audit';
@@ -24,12 +27,30 @@ import type { Actions, PageServerLoad } from './$types';
 // Actions need it too: layout loads do not run on a form dispatch.
 export const load: PageServerLoad = async ({ params, locals }) => {
 	const group = await requireGroupAdmin(params, locals);
-	const admins = (await listGroupAdmins(group.id)).map((a) => ({
-		...a,
-		global: isAdmin(a.subject)
-	}));
+	const admins = await Promise.all(
+		(await listGroupAdmins(group.id)).map(async (a) => ({
+			...a,
+			global: isAdmin(a.subject),
+			member: !!(await resolveMember(group.id, grantEmail(a), a.subject, { bind: false })).member
+		}))
+	);
 	return { admins, self: locals.user?.subject ?? null };
 };
+
+// Every community role is held by an active member of the group; ADMIN_SUBJECTS
+// is how the operator runs the site without being one. The lookup never binds:
+// a grant must not attach a subject to somebody's member row.
+async function isActiveMember(
+	db: Parameters<typeof lockAdminChange>[0],
+	groupId: string,
+	email: string | null,
+	subject: string
+): Promise<boolean> {
+	return !!(await resolveMember(groupId, email, subject, { bind: false, db })).member;
+}
+
+const notMember = (who: string) =>
+	`${who} is not an active member of this group. Admins and moderators must be members; add them to the roster first.`;
 
 // Refusing your own revoke means the last admin of a group cannot remove
 // themselves by mistake; ADMIN_SUBJECTS stays the way back in regardless.
@@ -66,6 +87,9 @@ export const actions: Actions = {
 		try {
 			const added = await withTransaction(async (client) => {
 				if (!(await lockAdminChange(client, group.id, locals.user?.subject ?? ''))) return null;
+				if (!(await isActiveMember(client, group.id, email, subject))) {
+					return 'not-member' as const;
+				}
 				const added = await grantGroupAdmin(client, group.id, subject, email, role);
 				if (added) {
 					await auditIn(client, {
@@ -82,6 +106,7 @@ export const actions: Actions = {
 				return added;
 			});
 			if (added === null) return fail(403, { error: NO_LONGER_ADMIN });
+			if (added === 'not-member') return fail(400, { error: notMember(email) });
 			log.info('admin.access.granted', { groupId: group.id, added, role });
 			return {
 				message: added
@@ -109,6 +134,14 @@ export const actions: Actions = {
 				if (!(await lockAdminChange(client, group.id, locals.user?.subject ?? ''))) {
 					return { refused: true as const };
 				}
+				const grant = await findGroupAdminGrant(client, group.id, subject);
+				if (grant && !(await isActiveMember(client, group.id, grantEmail(grant), grant.subject))) {
+					return {
+						refused: false as const,
+						notMember: grantEmail(grant) ?? grant.subject,
+						changed: null
+					};
+				}
 				const changed = await changeGroupAdminRole(client, group.id, subject, role);
 				if (changed && changed.from !== role) {
 					await auditIn(client, {
@@ -124,9 +157,10 @@ export const actions: Actions = {
 						meta: { role, from: changed.from }
 					});
 				}
-				return { refused: false as const, changed };
+				return { refused: false as const, notMember: null, changed };
 			});
 			if (outcome.refused) return fail(403, { error: NO_LONGER_ADMIN });
+			if (outcome.notMember) return fail(400, { error: notMember(outcome.notMember) });
 			const { changed } = outcome;
 			log.info('admin.access.role-changed', { groupId: group.id, changed: !!changed, role });
 			const who = changed?.email ?? subject;

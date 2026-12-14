@@ -135,6 +135,8 @@ mock.module('$lib/server/groups', {
 		grantGroupAdmin: writes.grantGroupAdmin,
 		revokeGroupAdmin: writes.revokeGroupAdmin,
 		changeGroupAdminRole: writes.changeGroupAdminRole,
+		findGroupAdminGrant: async () => null,
+		grantEmail: (g: { email: string | null }) => g.email,
 		isGroupRole: (v: unknown) => v === 'admin' || v === 'moderator',
 		adminSubjectFor: (e: string) => `email:${e.trim().toLowerCase()}`,
 		lockAdminChange: async () => admin
@@ -145,8 +147,13 @@ mock.module('$lib/server/members', {
 	namedExports: {
 		// MEMBER's own subject resolves to MEMBER, so a plain member is a caller
 		// the directory lets in and the admin gate still has to refuse.
-		resolveMember: async (_g: string, _e: string, subject: string) => ({
-			member: subject === MEMBER.identSubject ? MEMBER : null,
+		resolveMember: async (_g: string, email: string, subject: string) => ({
+			member:
+				subject === MEMBER.identSubject
+					? MEMBER
+					: email === GRANTEE
+						? { ...MEMBER, email: GRANTEE, identSubject: null }
+						: null,
 			firstLogin: false
 		}),
 		getMemberById: async () => MEMBER,
@@ -271,10 +278,14 @@ const PLAIN_MEMBER = {
 	image: ''
 };
 
+// The address the Admin access grant names: an active member, since a grant to
+// anyone else is refused before it writes.
+const GRANTEE = 'grantee@example.com';
+
 function form(): FormData {
 	const body = new FormData();
 	body.set('id', '00000000-0000-4000-8000-0000000000bb');
-	body.set('email', 'outsider@example.com');
+	body.set('email', GRANTEE);
 	body.set('md', '# defaced');
 	body.set('subject', 'email:outsider@example.com');
 	body.set('role', 'moderator');
@@ -494,9 +505,11 @@ const KIT_OPTIONS = {
 };
 // Every admin page sits under these three layouts; the page is node 3.
 const LAYOUTS = await Promise.all(
-	['+layout.server.ts', 'group/[slug]/+layout.server.ts', 'group/[slug]/admin/+layout.server.ts'].map(
-		(file) => import(new URL(file, ROUTES).href)
-	)
+	[
+		'+layout.server.ts',
+		'group/[slug]/+layout.server.ts',
+		'group/[slug]/admin/+layout.server.ts'
+	].map((file) => import(new URL(file, ROUTES).href))
 );
 
 // page: a full GET, every server load. data: a client navigation's leaf-only

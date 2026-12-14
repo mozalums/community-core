@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { deserialize, enhance } from '$app/forms';
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import PlacePicker from '$lib/components/PlacePicker.svelte';
 	import {
 		NEARBY_FIELDS,
@@ -33,6 +33,17 @@
 	// Counts population requests, so only the answer to the latest one, for
 	// the city still picked, sets the preview.
 	let asked = 0;
+	// Counts edits to anything in the form and every enhanced submission. An
+	// action response owns the form only if this has not moved since its
+	// request began; otherwise it answers values the admin has since changed.
+	let generation = 0;
+	const edited = () => generation++;
+	// True while a stale Save response is applied: the save happened, so the
+	// page takes its status and refreshed data, but not its form state.
+	let holding = false;
+	// The response the picker was last built from. It moves only with an
+	// adopted response, so a held one neither remounts nor re-seeds it.
+	let shown = $state.raw(form);
 	// The first run only notes what the state was built from; any later one
 	// means the server answered, and its values replace the form's. A new
 	// action response also replaces the picker (remounted below, keyed on the
@@ -45,12 +56,13 @@
 		const f = form;
 		void data.values;
 		untrack(() => {
-			if (primed) {
+			if (primed && !holding) {
 				v = sourceValues();
 				if (f !== answered) {
 					asked++;
 					place = sourcePlace();
 					missed = sourceMissed();
+					shown = f;
 				}
 			}
 			answered = f;
@@ -60,9 +72,9 @@
 
 	// What the picker starts from: the server's last answer, never the live
 	// pick, so typing over a pick does not reset the text being typed.
-	const city = $derived(form && 'city' in form ? String(form.city ?? '') : '');
+	const city = $derived(shown && 'city' in shown ? String(shown.city ?? '') : '');
 	const pickerPlace = $derived.by(() => {
-		const p = sourcePlace();
+		const p = shown && 'place' in shown ? (shown.place as Place | null) : null;
 		return p ? { id: p.id, label: p.label } : null;
 	});
 	const parsed = $derived(parseNearby(v));
@@ -76,6 +88,7 @@
 	// A pick asks the preview action for the place's population once; the
 	// radius is then computed here from whatever the form holds.
 	async function onpick(p: { id: number; label: string } | null) {
+		edited();
 		const n = ++asked;
 		if (!p || !formEl) {
 			place = null;
@@ -142,11 +155,25 @@
 		method="POST"
 		action="?/save"
 		bind:this={formEl}
+		oninput={edited}
+		onchange={edited}
 		use:enhance={({ action }) => {
-			if (action.search === '?/save') saving = true;
+			const save = action.search === '?/save';
+			if (save) saving = true;
+			const mine = ++generation;
 			return async ({ update }) => {
-				await update({ reset: false });
-				saving = false;
+				const current = mine === generation;
+				// A stale Preview wrote nothing, so it is dropped whole.
+				if (current || save) {
+					holding = !current;
+					try {
+						await update({ reset: false });
+						await tick();
+					} finally {
+						holding = false;
+					}
+				}
+				if (save) saving = false;
 			};
 		}}
 		class="space-y-5"
@@ -260,7 +287,7 @@
 			</label>
 			<div class="flex items-start gap-2">
 				<div class="w-72" oninput={onedit}>
-					{#key form}
+					{#key shown}
 						<PlacePicker
 							id="preview-city"
 							name="city"

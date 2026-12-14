@@ -28,7 +28,11 @@
 	// The membership-request page is a self-contained card with its own header —
 	// no top nav (it has a "sign out" link inline instead).
 	const isRequest = $derived($page.route.id === '/group/[slug]/request');
-	const signedInMember = $derived(!!data.member || !!data.isGroupAdmin);
+	const signedInMember = $derived(!!data.member || !!data.groupRole);
+	// A moderator holds the Admin link too, pointed at the one admin page it reaches.
+	const adminHref = $derived(
+		data.groupRole === 'moderator' ? `${base}/admin/requests` : `${base}/admin`
+	);
 
 	// The signed-in member shell (sidebar) covers all in-community pages —
 	// directory, profile, admin, etc. The landing + guest/non-member pages keep
@@ -74,7 +78,8 @@
 				blurbHtml={data.sidebarHtml}
 				documents={data.documents}
 				{settingsHref}
-				isAdmin={!!data.isGroupAdmin}
+				isAdmin={!!data.groupRole}
+				{adminHref}
 			/>
 		</div>
 
@@ -102,7 +107,8 @@
 					blurbHtml={data.sidebarHtml}
 					documents={data.documents}
 					{settingsHref}
-					isAdmin={!!data.isGroupAdmin}
+					isAdmin={!!data.groupRole}
+					{adminHref}
 					mobile
 					onNavigate={() => (drawerOpen = false)}
 				/>
@@ -159,7 +165,8 @@
 					{base}
 					groupName={data.group.name}
 					member={signedInMember}
-					isGroupAdmin={!!data.isGroupAdmin}
+					isGroupAdmin={!!data.groupRole}
+					{adminHref}
 					signedIn={!!data.user}
 					signInHref={signInHref($page.url.pathname, data.group.slug)}
 					{profileHref}

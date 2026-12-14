@@ -68,7 +68,11 @@ mock.module('$lib/server/postgres', {
 	}
 });
 mock.module('$lib/server/groups', {
-	namedExports: { getGroupBySlug: async () => GROUP, resolveGroupAdmin: async () => false }
+	namedExports: {
+		getGroupBySlug: async () => GROUP,
+		resolveGroupAdmin: async () => false,
+		resolveGroupRole: async () => null
+	}
 });
 mock.module('$lib/server/members', {
 	namedExports: {
@@ -95,7 +99,9 @@ mock.module('$lib/server/email', {
 	namedExports: { sendMembershipApprovedEmail: async () => {} }
 });
 mock.module('$lib/server/audit', { namedExports: { actorOf: () => ({}) } });
-mock.module('$lib/server/route-guards', { namedExports: { requireGroupAdmin: async () => GROUP } });
+mock.module('$lib/server/route-guards', {
+	namedExports: { requireGroupAdmin: async () => GROUP, requireGroupModerator: async () => GROUP }
+});
 
 const edit = await import('../../../routes/group/[slug]/members/[id]/edit/+page.server');
 const profile = await import('../../../routes/group/[slug]/members/[id]/+page.server');

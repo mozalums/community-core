@@ -41,7 +41,7 @@ mock.module('$lib/server/postgres', {
 	}
 });
 mock.module('$lib/server/groups', {
-	namedExports: { getGroupBySlug: async () => GROUP, resolveGroupAdmin: async () => true }
+	namedExports: { getGroupBySlug: async () => GROUP, resolveGroupAdmin: async () => true, resolveGroupRole: async () => 'admin' as const }
 });
 mock.module('$lib/server/members', {
 	namedExports: {

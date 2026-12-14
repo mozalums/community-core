@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit';
-import { requireGroupAdmin } from '$lib/server/route-guards';
+import { requireGroupModerator } from '$lib/server/route-guards';
 import { listRequests, approveRequest, denyRequest } from '$lib/server/requests';
 import { deleteUserSessions } from '$lib/server/session-store';
 import { sendMembershipApprovedEmail } from '$lib/server/email';
@@ -7,13 +7,14 @@ import { actorOf } from '$lib/server/audit';
 import { log } from '$lib/server/log';
 import type { Actions, PageServerLoad } from './$types';
 
-// Every admin load and action checks the grant for itself. The admin layout's
+// Every admin load and action checks the grant for itself; this page admits a
+// moderator as well as an admin. The admin layout's
 // gate does not stop a leaf-only `__data.json` request, which runs this load
 // and none of its ancestors, and on a full request SvelteKit still serializes
 // this load's data beside the layout's 403.
 // Actions need it too: layout loads do not run on a form dispatch.
 export const load: PageServerLoad = async ({ params, locals }) => {
-	const group = await requireGroupAdmin(params, locals);
+	const group = await requireGroupModerator(params, locals);
 	try {
 		return { requests: await listRequests(group), loadError: null };
 	} catch (e) {
@@ -38,7 +39,7 @@ function decision(form: FormData): { id: string; shown: string } | null {
 
 export const actions: Actions = {
 	approve: async ({ request, params, locals, url }) => {
-		const group = await requireGroupAdmin(params, locals);
+		const group = await requireGroupModerator(params, locals);
 		const d = decision(await request.formData());
 		if (!d) return fail(400, { error: 'Missing request id.' });
 		let approved;
@@ -65,7 +66,7 @@ export const actions: Actions = {
 	},
 
 	deny: async ({ request, params, locals }) => {
-		const group = await requireGroupAdmin(params, locals);
+		const group = await requireGroupModerator(params, locals);
 		const form = await request.formData();
 		const d = decision(form);
 		if (!d) return fail(400, { error: 'Missing request id.' });

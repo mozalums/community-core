@@ -8,10 +8,18 @@ import { test, mock } from 'node:test';
 const GROUP = { id: 'g1', slug: 'moz', name: 'Example Community' };
 
 mock.module('$lib/server/groups', {
-	namedExports: { getGroupBySlug: async () => GROUP, resolveGroupAdmin: async () => false }
+	namedExports: {
+		getGroupBySlug: async () => GROUP,
+		resolveGroupAdmin: async () => false,
+		resolveGroupRole: async (_g: unknown, u: { subject?: string } | null) =>
+			u?.subject === 'email:mod@example.org' ? 'moderator' : null
+	}
 });
 mock.module('$lib/server/members', {
-	namedExports: { resolveMember: async () => null, countMembers: async () => 0 }
+	namedExports: {
+		resolveMember: async () => ({ member: null, firstLogin: false }),
+		countMembers: async () => 0
+	}
 });
 mock.module('$lib/server/avatars', { namedExports: { avatarIdFor: async () => null } });
 
@@ -62,4 +70,19 @@ test('E44 R5: the core tag reaches the page beside the build, and is absent when
 	delete process.env.CORE_TAG;
 	out = (await loadGuest()) as { coreTag: string };
 	assert.equal(out.coreTag, '', 'an unset tag reached a rendered surface as text');
+});
+
+test('F10: a moderator reaches the subtree as groupRole, and is not isGroupAdmin', async () => {
+	const out = (await load({
+		params: { slug: 'moz' },
+		url: new URL('https://www.example.org/group/moz/admin/requests'),
+		route: { id: '/group/[slug]/admin/requests' },
+		locals: { user: { email: 'mod@example.org', subject: 'email:mod@example.org' } }
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	} as any)) as { isGroupAdmin: boolean; groupRole: string | null };
+	assert.equal(out.groupRole, 'moderator');
+	assert.equal(out.isGroupAdmin, false);
+	const guest = (await loadGuest()) as { isGroupAdmin: boolean; groupRole: string | null };
+	assert.equal(guest.groupRole, null);
+	assert.equal(guest.isGroupAdmin, false);
 });

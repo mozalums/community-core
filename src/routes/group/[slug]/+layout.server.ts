@@ -1,5 +1,5 @@
 import { error, redirect } from '@sveltejs/kit';
-import { getGroupBySlug, resolveGroupAdmin } from '$lib/server/groups';
+import { getGroupBySlug, resolveGroupRole } from '$lib/server/groups';
 import { resolveMember, countMembers } from '$lib/server/members';
 import { isGithubCallback } from '$lib/server/github-link';
 import { avatarIdFor } from '$lib/server/avatars';
@@ -10,7 +10,8 @@ import type { LayoutServerLoad } from './$types';
 // Core membership gate. Resolves, for the current group:
 //   group        — 404 if the slug doesn't exist
 //   member       — the active member matching the signed-in identity, or null
-//   isGroupAdmin — group_admin row OR global superadmin (ADMIN_SUBJECTS)
+//   isGroupAdmin — an admin group_admin row OR global superadmin (ADMIN_SUBJECTS)
+//   groupRole    — 'admin', 'moderator' or null; a moderator is not isGroupAdmin
 // The whole /group/[slug]/* subtree reads these; members/admin sub-layouts
 // enforce access on top of them.
 export const load: LayoutServerLoad = async ({ params, locals, url, route }) => {
@@ -37,7 +38,7 @@ export const load: LayoutServerLoad = async ({ params, locals, url, route }) => 
 	}
 
 	// Admin from ADMIN_SUBJECTS or a group_admin row, by subject.
-	const groupAdmin = await resolveGroupAdmin(group, user);
+	const role = await resolveGroupRole(group, user);
 
 	// Directory size for the sidebar (shown on every signed-in page). Only needed
 	// once someone's in; guests see the landing, not the sidebar.
@@ -61,7 +62,8 @@ export const load: LayoutServerLoad = async ({ params, locals, url, route }) => 
 					city: member.city
 				}
 			: null,
-		isGroupAdmin: groupAdmin,
+		isGroupAdmin: role === 'admin',
+		groupRole: role,
 		// Short form only: enough to match a running deployment against a commit.
 		// Blank rather than 'unknown' so the two places that show it omit the line
 		// instead of printing a word that reads to a member like a fault.

@@ -11,8 +11,19 @@ import type { LayoutServerLoad } from './$types';
 // hooks.server.ts already leaves a guest's alone. The 403 renders through
 // group/[slug]/+error.svelte, which names the signed-in identity and offers
 // sign-out as a choice for the person who really is in the wrong account.
-export const load: LayoutServerLoad = async ({ parent }) => {
-	const { isGroupAdmin, group } = await parent();
-	if (!isGroupAdmin) throw error(403, 'Group admins only');
-	return { repoAccess: !!REPO_ACCESS && REPO_ACCESS.group === group?.slug };
+//
+// A moderator gets in only on the request queue. Every other admin page and
+// action refuses them on its own (requireGroupAdmin), so this check is for the
+// full-page render, where it keeps the admin shell off a page they cannot use.
+const MODERATOR_ROUTES: ReadonlySet<string> = new Set(['/group/[slug]/admin/requests']);
+
+export const load: LayoutServerLoad = async ({ parent, route }) => {
+	const { isGroupAdmin, groupRole, group } = await parent();
+	if (isGroupAdmin) {
+		return { repoAccess: !!REPO_ACCESS && REPO_ACCESS.group === group?.slug };
+	}
+	if (groupRole === 'moderator' && MODERATOR_ROUTES.has(route?.id ?? '')) {
+		return { repoAccess: false };
+	}
+	throw error(403, 'Group admins only');
 };

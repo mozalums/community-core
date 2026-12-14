@@ -19,8 +19,9 @@ import { log } from '$lib/server/log';
 import type { Actions, PageServerLoad } from './$types';
 
 // Bulk-edit the roster from a spreadsheet: upload a CSV, read the diff, apply
-// it. The load is gated by the admin layout; both actions re-resolve through
-// requireGroupAdmin because layout loads do not run on a form dispatch.
+// it. The load and both actions re-resolve through requireGroupAdmin: a
+// leaf-only `__data.json` request runs the load without the admin layout, and
+// layout loads do not run on a form dispatch.
 //
 // process.env rather than $env/dynamic/private keeps this module loadable
 // outside Vite; adapter-node fills the latter from the former.
@@ -32,7 +33,8 @@ const TOO_BIG = `The file is larger than ${MB} MB. A roster that size is more th
 // Multipart framing around the file: the boundary lines and part headers.
 const FORM_OVERHEAD = 16 * 1024;
 
-export const load: PageServerLoad = async () => {
+export const load: PageServerLoad = async ({ params, locals }) => {
+	await requireGroupAdmin(params, locals);
 	return {
 		loginLabel: columnHeading(LOGIN_KEY),
 		labels: [...DEFAULT_FIELD_SCHEMA].sort((a, b) => a.order - b.order).map((f) => f.label),

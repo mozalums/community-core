@@ -125,7 +125,8 @@ mock.module('$lib/server/groups', {
 	namedExports: {
 		getGroupBySlug: async (slug: string) => groups[slug] ?? null,
 		resolveGroupAdmin: async (g: { slug: string }, u: { subject?: string } | null) =>
-			!!u?.subject && admins[u.subject] === g.slug
+			!!u?.subject && admins[u.subject] === g.slug,
+		resolveGroupRole: async (g: { slug: string }, u: { subject?: string } | null) => (!!u?.subject && admins[u.subject] === g.slug ? 'admin' : null)
 	}
 });
 mock.module('$lib/server/log', {

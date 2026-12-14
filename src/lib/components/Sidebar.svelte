@@ -31,6 +31,8 @@
 		documents?: { manifesto: boolean; codeOfConduct: boolean; privacy: boolean };
 		settingsHref?: string;
 		isAdmin?: boolean;
+		/** Where the Admin link goes; a moderator reaches only the request queue. */
+		adminHref?: string;
 		mobile?: boolean;
 		onNavigate?: () => void;
 	};
@@ -47,6 +49,7 @@
 		documents = { manifesto: false, codeOfConduct: false, privacy: false },
 		settingsHref,
 		isAdmin = false,
+		adminHref,
 		mobile = false,
 		onNavigate
 	}: Props = $props();
@@ -201,7 +204,7 @@
 
 		{#if isAdmin}
 			<a
-				href={`${base}/admin`}
+				href={adminHref ?? `${base}/admin`}
 				onclick={onNavigate}
 				class="flex items-center gap-2 rounded-md px-2 py-1.5 {onAdmin
 					? 'font-semibold text-gray-900 dark:text-neutral-100'

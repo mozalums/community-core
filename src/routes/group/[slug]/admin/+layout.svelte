@@ -8,17 +8,27 @@
 	const base = $derived(groupBase($page.url.pathname, data.group.slug));
 
 	type NavItem = { href: string; label: string; icon: string };
-	const items = $derived<NavItem[]>([
-		{ href: `${base}/admin`, label: 'Overview', icon: 'overview' },
-		{ href: `${base}/admin/requests`, label: 'Requests', icon: 'requests' },
-		{ href: `${base}/admin/import`, label: 'Import roster', icon: 'import' },
-		{ href: `${base}/admin/landing`, label: 'Landing page', icon: 'landing' },
-		{ href: `${base}/admin/access`, label: 'Admin access', icon: 'access' },
-		...(data.repoAccess
-			? [{ href: `${base}/admin/repo-access`, label: 'Repo access', icon: 'access' }]
-			: []),
-		{ href: `${base}/admin/audit`, label: 'Audit trail', icon: 'audit' }
-	]);
+	const requests = $derived<NavItem>({
+		href: `${base}/admin/requests`,
+		label: 'Requests',
+		icon: 'requests'
+	});
+	// A moderator reaches the request queue and nothing else, so it is all they are shown.
+	const items = $derived<NavItem[]>(
+		data.isGroupAdmin
+			? [
+					{ href: `${base}/admin`, label: 'Overview', icon: 'overview' },
+					requests,
+					{ href: `${base}/admin/import`, label: 'Import roster', icon: 'import' },
+					{ href: `${base}/admin/landing`, label: 'Landing page', icon: 'landing' },
+					{ href: `${base}/admin/access`, label: 'Admin access', icon: 'access' },
+					...(data.repoAccess
+						? [{ href: `${base}/admin/repo-access`, label: 'Repo access', icon: 'access' }]
+						: []),
+					{ href: `${base}/admin/audit`, label: 'Audit trail', icon: 'audit' }
+				]
+			: [requests]
+	);
 
 	// Overview matches its path exactly so it doesn't also light up on sub-pages;
 	// sub-pages match themselves plus any deeper segments.

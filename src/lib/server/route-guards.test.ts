@@ -57,6 +57,7 @@ const writes = {
 	updateShowcaseSettings: mock.fn(async () => null),
 	grantGroupAdmin: mock.fn(async () => true),
 	revokeGroupAdmin: mock.fn(async () => ({ subject: 'email:outsider@example.com', email: null })),
+	changeGroupAdminRole: mock.fn(async () => null),
 	deleteUserSessions: mock.fn(async () => 0),
 	sendMembershipApprovedEmail: mock.fn(async () => {}),
 	addStar: mock.fn(async () => {}),
@@ -82,16 +83,22 @@ const writes = {
 
 // Flipped per test: the only difference between the reject and the allow case.
 let admin = false;
+// A moderator holds a group_admin row with role 'moderator': not an admin, but
+// a role. Only the role matrix at the end of this file sets it.
+let moderator = false;
 
 mock.module('$lib/server/groups', {
 	namedExports: {
 		getGroupBySlug: async () => GROUP,
 		resolveGroupAdmin: async () => admin,
+		resolveGroupRole: async () => (admin ? 'admin' : moderator ? 'moderator' : null),
 		updateLandingMd: writes.updateLandingMd,
 		updateShowcaseSettings: writes.updateShowcaseSettings,
 		listGroupAdmins: async () => [],
 		grantGroupAdmin: writes.grantGroupAdmin,
 		revokeGroupAdmin: writes.revokeGroupAdmin,
+		changeGroupAdminRole: writes.changeGroupAdminRole,
+		isGroupRole: (v: unknown) => v === 'admin' || v === 'moderator',
 		adminSubjectFor: (e: string) => `email:${e.trim().toLowerCase()}`,
 		lockAdminChange: async () => admin
 	}
@@ -217,6 +224,7 @@ function post(user: typeof OUTSIDER | null) {
 	body.set('email', 'outsider@example.com');
 	body.set('md', '# defaced');
 	body.set('subject', 'email:outsider@example.com');
+	body.set('role', 'moderator');
 	body.set('file', new File(['Email\r\noutsider@example.com\r\n'], 'roster.csv'));
 	body.set('plan', '00000000-0000-4000-8000-0000000000cc');
 	body.set('digest', 'a'.repeat(64));
@@ -247,6 +255,7 @@ const is404 = (e: unknown) => (e as { status?: number }).status === 404;
 type Handler = (event: ReturnType<typeof post>) => Promise<unknown>;
 
 const handlers: { name: string; run: Handler }[] = [];
+const loads: { name: string; run: Handler }[] = [];
 
 for (const entry of readdirSync(ADMIN_ROUTES, { recursive: true, withFileTypes: true })) {
 	if (entry.name !== '+page.server.ts') continue;
@@ -255,15 +264,18 @@ for (const entry of readdirSync(ADMIN_ROUTES, { recursive: true, withFileTypes: 
 		'/+page.server.ts',
 		''
 	);
-	for (const [action, run] of Object.entries((await import(file.href)).actions ?? {})) {
+	const mod = await import(file.href);
+	for (const [action, run] of Object.entries(mod.actions ?? {})) {
 		handlers.push({ name: `${routeId} ?/${action}`, run: run as Handler });
 	}
+	if (mod.load) loads.push({ name: `${routeId} load`, run: mod.load as Handler });
 }
 
 // The admin-access mutations are named, not just counted: they decide who
 // passes every other guard in this file.
 for (const name of [
 	'group/[slug]/admin/access ?/grant',
+	'group/[slug]/admin/access ?/setRole',
 	'group/[slug]/admin/access ?/revoke',
 	'group/[slug]/admin/requests ?/approve',
 	'group/[slug]/admin/requests ?/deny',
@@ -342,4 +354,103 @@ test('admin export: an outsider and a plain member get nothing', async () => {
 	assert.equal(res.status, 200);
 	assert.ok(reads.query.mock.callCount() > 0, 'the admin path never read the roster');
 	assert.equal(writes.auditIn.mock.callCount(), 1, 'the private export wrote no audit row');
+});
+
+// F10: every admin page load, action and the export, as each of the four
+// callers. A moderator reaches the request queue and nothing else; a member
+// and a guest reach none of it. The page loads are what a leaf-only
+// `__data.json` request runs, with no layout in front of them.
+type Caller = 'admin' | 'moderator' | 'member' | 'guest';
+const CALLERS: Record<
+	Caller,
+	{ user: typeof OUTSIDER | null; admin: boolean; moderator: boolean }
+> = {
+	admin: {
+		user: { ...OUTSIDER, subject: 'email:admin@example.com' },
+		admin: true,
+		moderator: false
+	},
+	moderator: {
+		user: { ...OUTSIDER, subject: 'email:mod@example.com' },
+		admin: false,
+		moderator: true
+	},
+	member: { user: PLAIN_MEMBER, admin: false, moderator: false },
+	guest: { user: null, admin: false, moderator: false }
+};
+const MODERATOR_REACHES = new Set([
+	'group/[slug]/admin/requests load',
+	'group/[slug]/admin/requests ?/approve',
+	'group/[slug]/admin/requests ?/deny'
+]);
+
+// The status SvelteKit would answer with: a thrown HttpError's, a fail()'s, a
+// Response's, and 200 for anything a load or action returns.
+async function statusOf(run: () => Promise<unknown>): Promise<number> {
+	try {
+		const out = (await run()) as { status?: unknown } | undefined;
+		if (out instanceof Response) return out.status;
+		if (out && typeof out === 'object' && out.constructor?.name === 'ActionFailure') {
+			return out.status as number;
+		}
+		return 200;
+	} catch (e) {
+		const status = (e as { status?: number }).status;
+		if (typeof status === 'number') return status;
+		throw e;
+	}
+}
+
+const adminSurface = [...loads, ...handlers.filter((h) => h.name.startsWith('group/[slug]/admin'))];
+assert.ok(
+	loads.some((l) => l.name === 'group/[slug]/admin/access load') &&
+		loads.some((l) => l.name === 'group/[slug]/admin/requests load'),
+	'the admin page loads were not discovered'
+);
+
+for (const { name, run } of adminSurface) {
+	for (const caller of Object.keys(CALLERS) as Caller[]) {
+		const reaches = caller === 'admin' || (caller === 'moderator' && MODERATOR_REACHES.has(name));
+		const refusal = HIDDEN.test(name) ? 404 : 403;
+		test(`F10 ${name} as ${caller}: ${reaches ? 'reached' : refusal}`, async () => {
+			const c = CALLERS[caller];
+			admin = c.admin;
+			moderator = c.moderator;
+			resetWrites();
+			try {
+				const status = await statusOf(() => run(post(c.user as typeof OUTSIDER)));
+				if (reaches) {
+					assert.ok(![401, 403, 404].includes(status), `refused with ${status}`);
+					if (!name.endsWith(' load') && !name.includes('export GET')) {
+						assert.ok(writeCount() > 0, 'the reached action wrote nothing');
+					}
+				} else {
+					assert.equal(status, refusal);
+					assert.equal(writeCount(), 0, 'a refused caller left a side effect');
+				}
+			} finally {
+				moderator = false;
+			}
+		});
+	}
+}
+
+test('F10 the moderator reaches the directory through requireDirectoryAccess', async () => {
+	const { requireDirectoryAccess } = await import('$lib/server/route-guards');
+	moderator = true;
+	admin = false;
+	try {
+		const got = await requireDirectoryAccess(
+			{ slug: GROUP.slug },
+			post(CALLERS.moderator.user).locals as never
+		);
+		assert.equal(got.member, null);
+		moderator = false;
+		await assert.rejects(
+			requireDirectoryAccess({ slug: GROUP.slug }, post(CALLERS.moderator.user).locals as never),
+			is403
+		);
+	} finally {
+		moderator = false;
+	}
 });

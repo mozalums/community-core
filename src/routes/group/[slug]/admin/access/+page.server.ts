@@ -3,8 +3,11 @@ import {
 	listGroupAdmins,
 	grantGroupAdmin,
 	revokeGroupAdmin,
+	changeGroupAdminRole,
 	adminSubjectFor,
-	lockAdminChange
+	lockAdminChange,
+	isGroupRole,
+	type GroupRole
 } from '$lib/server/groups';
 import { isAdmin } from '$lib/server/admin';
 import { requireGroupAdmin } from '$lib/server/route-guards';
@@ -32,21 +35,38 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 // themselves by mistake; ADMIN_SUBJECTS stays the way back in regardless.
 const SELF_REVOKE_REFUSED =
 	'You cannot revoke your own admin access. Ask another admin to do it, so the group is never left without one.';
+// A demotion to moderator strands the group the same way a revoke would.
+const SELF_DEMOTE_REFUSED =
+	'You cannot change your own role. Ask another admin to do it, so the group is never left without one.';
 const NO_LONGER_ADMIN =
 	'You no longer hold admin access to this group, so the change was not made. Another admin changed it first.';
+
+const ROLE_NAME: Record<GroupRole, string> = { admin: 'an admin', moderator: 'a moderator' };
+
+// An absent role is a grant from a form that predates the choice: admin, the
+// only grant there was.
+function roleFrom(form: FormData): GroupRole | null {
+	const raw = form.get('role');
+	if (raw === null) return 'admin';
+	const role = String(raw).trim();
+	return isGroupRole(role) ? role : null;
+}
 
 export const actions: Actions = {
 	grant: async ({ request, params, locals }) => {
 		const group = await requireGroupAdmin(params, locals);
-		const email = String((await request.formData()).get('email') ?? '')
+		const form = await request.formData();
+		const email = String(form.get('email') ?? '')
 			.trim()
 			.toLowerCase();
 		const subject = adminSubjectFor(email);
 		if (!subject) return fail(400, { error: 'Enter an email address.' });
+		const role = roleFrom(form);
+		if (!role) return fail(400, { error: 'Choose admin or moderator.' });
 		try {
 			const added = await withTransaction(async (client) => {
 				if (!(await lockAdminChange(client, group.id, locals.user?.subject ?? ''))) return null;
-				const added = await grantGroupAdmin(client, group.id, subject, email);
+				const added = await grantGroupAdmin(client, group.id, subject, email, role);
 				if (added) {
 					await auditIn(client, {
 						...actorOf(locals.user),
@@ -55,17 +75,67 @@ export const actions: Actions = {
 						groupId: group.id,
 						groupSlug: group.slug,
 						targetEmail: email,
-						targetSubject: subject
+						targetSubject: subject,
+						meta: { role }
 					});
 				}
 				return added;
 			});
 			if (added === null) return fail(403, { error: NO_LONGER_ADMIN });
-			log.info('admin.access.granted', { groupId: group.id, added });
-			return { message: added ? `${email} is now an admin.` : `${email} was already an admin.` };
+			log.info('admin.access.granted', { groupId: group.id, added, role });
+			return {
+				message: added
+					? `${email} is now ${ROLE_NAME[role]}.`
+					: `${email} was already an admin or moderator of this group. Change the role in the list below.`
+			};
 		} catch (e) {
 			log.error('admin.access.grant-failed', { groupId: group.id, error: e as Error });
 			return fail(500, { error: 'Grant failed — see server logs.' });
+		}
+	},
+
+	setRole: async ({ request, params, locals }) => {
+		const group = await requireGroupAdmin(params, locals);
+		const form = await request.formData();
+		const subject = String(form.get('subject') ?? '').trim();
+		if (!subject) return fail(400, { error: 'Missing grant to change.' });
+		const role = String(form.get('role') ?? '').trim();
+		if (!isGroupRole(role)) return fail(400, { error: 'Choose admin or moderator.' });
+		if (role !== 'admin' && subject.toLowerCase() === (locals.user?.subject ?? '').toLowerCase()) {
+			return fail(400, { error: SELF_DEMOTE_REFUSED });
+		}
+		try {
+			const outcome = await withTransaction(async (client) => {
+				if (!(await lockAdminChange(client, group.id, locals.user?.subject ?? ''))) {
+					return { refused: true as const };
+				}
+				const changed = await changeGroupAdminRole(client, group.id, subject, role);
+				if (changed && changed.from !== role) {
+					await auditIn(client, {
+						...actorOf(locals.user),
+						category: 'authz',
+						action: 'group-admin.role-changed',
+						groupId: group.id,
+						groupSlug: group.slug,
+						targetEmail: changed.email,
+						targetSubject: changed.subject,
+						before: { role: changed.from },
+						after: { role },
+						meta: { role, from: changed.from }
+					});
+				}
+				return { refused: false as const, changed };
+			});
+			if (outcome.refused) return fail(403, { error: NO_LONGER_ADMIN });
+			const { changed } = outcome;
+			log.info('admin.access.role-changed', { groupId: group.id, changed: !!changed, role });
+			const who = changed?.email ?? subject;
+			if (!changed) return { message: `${who} did not hold a grant for this group.` };
+			if (changed.from === role) return { message: `${who} was already ${ROLE_NAME[role]}.` };
+			return { message: `${who} is now ${ROLE_NAME[role]}.` };
+		} catch (e) {
+			log.error('admin.access.role-change-failed', { groupId: group.id, error: e as Error });
+			return fail(500, { error: 'Role change failed — see server logs.' });
 		}
 	},
 
@@ -91,7 +161,8 @@ export const actions: Actions = {
 						groupSlug: group.slug,
 						targetEmail: removed.email,
 						targetSubject: removed.subject,
-						before: { subject: removed.subject, email: removed.email }
+						before: { subject: removed.subject, email: removed.email },
+						meta: { role: removed.role }
 					});
 				}
 				return { refused: false as const, removed };
@@ -106,7 +177,7 @@ export const actions: Actions = {
 					message: `Removed ${who}'s grant for this group. ${who} is listed in ADMIN_SUBJECTS and still administers every group.`
 				};
 			}
-			return { message: `${who} is no longer an admin.` };
+			return { message: `${who} is no longer ${ROLE_NAME[removed.role]}.` };
 		} catch (e) {
 			log.error('admin.access.revoke-failed', { groupId: group.id, error: e as Error });
 			return fail(500, { error: 'Revoke failed — see server logs.' });

@@ -42,7 +42,11 @@ before(async () => {
 	try {
 		await client.query('BEGIN');
 		await client.query(`CREATE SCHEMA ${SCHEMA}`);
-		for (const m of MIGRATIONS.filter((x) => x.version <= 14)) await client.query(m.sql);
+		// 30 adds the role column the resolver reads. It touches group_admin alone,
+		// so the copy still runs against the v14 tables it was written for.
+		for (const m of MIGRATIONS.filter((x) => x.version <= 14 || x.version === 30)) {
+			await client.query(m.sql);
+		}
 		await client.query('COMMIT');
 	} catch (e) {
 		await client.query('ROLLBACK');
@@ -211,74 +215,92 @@ function prng(seed: number): () => number {
 	};
 }
 
-test('pg: the copy grants exactly whom the old resolver did, across generated rows', opts, async () => {
-	const rand = prng(39);
-	const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)];
-	const SPACE = [' ', '  ', '\u00a0', '\t', '\n', '\u3000', '\ufeff', '\u2028', '\u200b', ''];
-	const WORDS = [
-		['Dash', 'DASH', 'dash', 'Da\u0130sh'],
-		['Permissions', 'PERMISSIONS', 'Perm\u0130ssions', 'permissions'],
-		['Rank', 'RANK', 'Ran\u212a', 'rank']
-	];
-	const header = () => {
-		const [first, second] = rand() < 0.7 ? [WORDS[0], WORDS[1]] : [WORDS[2], null];
-		const words = [pick(first), ...(second ? [pick(second)] : [])].join(pick(SPACE) || ' ');
-		return pick(SPACE) + words + pick(SPACE);
-	};
-	const ROLES = ['admin', 'ADMIN', 'Owner', 'superadmin', 'editor', 'admins', 'adm\u0130n', ''];
-	const cell = (): unknown => {
-		const r = rand();
-		if (r < 0.75) {
-			const parts = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => {
-				return pick(SPACE) + pick(ROLES) + pick(SPACE);
-			});
-			return parts.join(pick([',', ';', ', ', ';\u00a0']));
-		}
-		return pick([['editor', 'admin'], [['x', ['owner']]], 1, null, true, { a: 'admin' }, []]);
-	};
-	const SPECS: unknown[] = [
-		undefined, '', ' ', null, 0, false, 1, true, { x: 1 }, [], 'Rank', ' rank\u00a0',
-		'Dash Permissions', ['Rank', 'Dash Permissions'], ['Nope', 'rank'], ['Rank', 1]
-	];
-
-	const created: string[] = [];
-	const expected = new Map<string, string[]>();
-	try {
-		for (const [i, spec] of SPECS.entries()) {
-			const map = spec === undefined ? {} : { dashPermissions: spec };
-			const g = (
-				await pool.query<{ id: string }>(
-					`INSERT INTO "group" (slug, name, column_map) VALUES ($1, $1, $2) RETURNING id`,
-					[`e39-fuzz-${i}`, JSON.stringify(map)]
-				)
-			).rows[0].id;
-			created.push(g);
-			const want: string[] = [];
-			for (let n = 0; n < 40; n++) {
-				const raw: Record<string, unknown> = {};
-				for (let k = 0, keys = 1 + Math.floor(rand() * 4); k < keys; k++) raw[header()] = cell();
-				const status = rand() < 0.1 ? 'removed' : 'active';
-				const email = `Fuzz${n}@Example.com`;
-				const { rows } = await pool.query<{ data: unknown }>(
-					`INSERT INTO member (group_id, email, data, status) VALUES ($1, $2, $3, $4) RETURNING data`,
-					[g, email, JSON.stringify(raw), status]
-				);
-				if (status === 'active' && legacyAdmin(rows[0].data, spec)) {
-					want.push(`email:${email.toLowerCase()}`);
-				}
+test(
+	'pg: the copy grants exactly whom the old resolver did, across generated rows',
+	opts,
+	async () => {
+		const rand = prng(39);
+		const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)];
+		const SPACE = [' ', '  ', '\u00a0', '\t', '\n', '\u3000', '\ufeff', '\u2028', '\u200b', ''];
+		const WORDS = [
+			['Dash', 'DASH', 'dash', 'Da\u0130sh'],
+			['Permissions', 'PERMISSIONS', 'Perm\u0130ssions', 'permissions'],
+			['Rank', 'RANK', 'Ran\u212a', 'rank']
+		];
+		const header = () => {
+			const [first, second] = rand() < 0.7 ? [WORDS[0], WORDS[1]] : [WORDS[2], null];
+			const words = [pick(first), ...(second ? [pick(second)] : [])].join(pick(SPACE) || ' ');
+			return pick(SPACE) + words + pick(SPACE);
+		};
+		const ROLES = ['admin', 'ADMIN', 'Owner', 'superadmin', 'editor', 'admins', 'adm\u0130n', ''];
+		const cell = (): unknown => {
+			const r = rand();
+			if (r < 0.75) {
+				const parts = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => {
+					return pick(SPACE) + pick(ROLES) + pick(SPACE);
+				});
+				return parts.join(pick([',', ';', ', ', ';\u00a0']));
 			}
-			expected.set(g, want.sort());
+			return pick([['editor', 'admin'], [['x', ['owner']]], 1, null, true, { a: 'admin' }, []]);
+		};
+		const SPECS: unknown[] = [
+			undefined,
+			'',
+			' ',
+			null,
+			0,
+			false,
+			1,
+			true,
+			{ x: 1 },
+			[],
+			'Rank',
+			' rank\u00a0',
+			'Dash Permissions',
+			['Rank', 'Dash Permissions'],
+			['Nope', 'rank'],
+			['Rank', 1]
+		];
+
+		const created: string[] = [];
+		const expected = new Map<string, string[]>();
+		try {
+			for (const [i, spec] of SPECS.entries()) {
+				const map = spec === undefined ? {} : { dashPermissions: spec };
+				const g = (
+					await pool.query<{ id: string }>(
+						`INSERT INTO "group" (slug, name, column_map) VALUES ($1, $1, $2) RETURNING id`,
+						[`e39-fuzz-${i}`, JSON.stringify(map)]
+					)
+				).rows[0].id;
+				created.push(g);
+				const want: string[] = [];
+				for (let n = 0; n < 40; n++) {
+					const raw: Record<string, unknown> = {};
+					for (let k = 0, keys = 1 + Math.floor(rand() * 4); k < keys; k++) raw[header()] = cell();
+					const status = rand() < 0.1 ? 'removed' : 'active';
+					const email = `Fuzz${n}@Example.com`;
+					const { rows } = await pool.query<{ data: unknown }>(
+						`INSERT INTO member (group_id, email, data, status) VALUES ($1, $2, $3, $4) RETURNING data`,
+						[g, email, JSON.stringify(raw), status]
+					);
+					if (status === 'active' && legacyAdmin(rows[0].data, spec)) {
+						want.push(`email:${email.toLowerCase()}`);
+					}
+				}
+				expected.set(g, want.sort());
+			}
+			await runCopy();
+			for (const [i, g] of created.entries()) {
+				assert.deepEqual(await admins(g), expected.get(g), `spec ${JSON.stringify(SPECS[i])}`);
+			}
+			const granted = [...expected.values()].reduce((n, xs) => n + xs.length, 0);
+			assert.ok(granted > 20 && granted < SPECS.length * 40 * 0.5, `${granted} grants`);
+		} finally {
+			await pool.query(`DELETE FROM "group" WHERE slug LIKE 'e39-fuzz-%'`);
 		}
-		await runCopy();
-		for (const [i, g] of created.entries()) {
-			assert.deepEqual(await admins(g), expected.get(g), `spec ${JSON.stringify(SPECS[i])}`);
-		}
-		const granted = [...expected.values()].reduce((n, xs) => n + xs.length, 0);
-		assert.ok(granted > 20 && granted < SPECS.length * 40 * 0.5, `${granted} grants`);
-	} finally {
-		await pool.query(`DELETE FROM "group" WHERE slug LIKE 'e39-fuzz-%'`);
 	}
-});
+);
 
 // Every code point through the copy's lowercasing, judged by the runtime that
 // decided the grants. Blocks of code points become one header so the sweep
@@ -296,8 +318,16 @@ test('pg: the copy lowercases headers and emails as String.toLowerCase does', op
 	const cases: { spec: string; data: Record<string, string>; email: string }[] = [];
 	for (let i = 0; i < all.length; i += 1024) {
 		const block = all.slice(i, i + 1024).join('');
-		cases.push({ spec: block.toLowerCase(), data: { [block]: 'admin' }, email: `b${i}@example.com` });
-		cases.push({ spec: block, data: { [block.toLowerCase()]: 'admin' }, email: `r${i}@example.com` });
+		cases.push({
+			spec: block.toLowerCase(),
+			data: { [block]: 'admin' },
+			email: `b${i}@example.com`
+		});
+		cases.push({
+			spec: block,
+			data: { [block.toLowerCase()]: 'admin' },
+			email: `r${i}@example.com`
+		});
 	}
 	for (const [i, c] of pairs.entries()) {
 		const l = c.toLowerCase();
@@ -305,9 +335,14 @@ test('pg: the copy lowercases headers and emails as String.toLowerCase does', op
 		cases.push({ spec: l, data: { [c]: 'editor', [l]: 'admin' }, email: `p${i}@example.com` });
 	}
 	for (let i = 0; i < 400; i++) {
-		const word = () => Array.from({ length: 1 + Math.floor(rand() * 4) }, () => pick(SIGMA)).join('');
+		const word = () =>
+			Array.from({ length: 1 + Math.floor(rand() * 4) }, () => pick(SIGMA)).join('');
 		const key = word();
-		cases.push({ spec: rand() < 0.5 ? key.toLowerCase() : word(), data: { [key]: 'admin' }, email: `s${i}@example.com` });
+		cases.push({
+			spec: rand() < 0.5 ? key.toLowerCase() : word(),
+			data: { [key]: 'admin' },
+			email: `s${i}@example.com`
+		});
 	}
 
 	try {

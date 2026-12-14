@@ -18,6 +18,7 @@ const GROUP = {
 	landing_md: 'Draft landing'
 };
 const ADMIN_SUBJECT = 'email:admin@example.org';
+const MODERATOR_SUBJECT = 'email:mod@example.org';
 const MEMBER_COUNT = 262;
 const SECRETS = /admin@example\.org|applicant@example\.org|Hidden Applicant|Draft landing/;
 // Every query only an admin read should issue. The group lookup itself is not
@@ -49,6 +50,13 @@ mock.module('$lib/server/postgres', {
 			}
 			if (sql.includes('SELECT 1 AS one FROM group_admin')) {
 				const rows = params[1] === ADMIN_SUBJECT ? [{ one: 1 }] : [];
+				return { rows, rowCount: rows.length };
+			}
+			if (sql.includes('SELECT role FROM group_admin')) {
+				const role = { [ADMIN_SUBJECT]: 'admin', [MODERATOR_SUBJECT]: 'moderator' }[
+					String(params[1])
+				];
+				const rows = role ? [{ role }] : [];
 				return { rows, rowCount: rows.length };
 			}
 			if (sql.includes('FROM group_admin')) {
@@ -102,7 +110,8 @@ async function fetchData(
 	route: string,
 	user: { email: string; subject: string },
 	isGroupAdmin: boolean,
-	onlyLeaf: boolean
+	onlyLeaf: boolean,
+	groupRole: 'admin' | 'moderator' | null = isGroupAdmin ? 'admin' : null
 ): Promise<{ body: string; nodes: Node[] }> {
 	const leaf = await import(here(`./${route ? route + '/' : ''}+page.server.ts`));
 	const url = new URL(`https://www.example.org/group/example/admin/${route}`);
@@ -116,7 +125,7 @@ async function fetchData(
 	};
 	const nodes = [
 		{ server: { load: async () => ({}) } },
-		{ server: { load: async () => ({ member: null, isGroupAdmin }) } },
+		{ server: { load: async () => ({ member: null, isGroupAdmin, groupRole }) } },
 		{ server: gate },
 		{ server: leaf }
 	];
@@ -193,6 +202,40 @@ for (const { route, name } of ROUTES) {
             );
         });
     }
+}
+
+// F10: a moderator gets the request queue, and every other admin page is the
+// non-admin's 403 with none of its data, on a leaf-only `__data.json` request
+// as much as on a full one.
+const MODERATOR = { email: 'mod@example.org', subject: MODERATOR_SUBJECT };
+for (const { route, name, expect } of ROUTES) {
+	for (const onlyLeaf of [true, false]) {
+		const mode = onlyLeaf ? 'leaf-only' : 'full';
+		if (route === 'requests') {
+			test(`F10 moderator ${name} ${mode}: loads its data`, async () => {
+				const { body, nodes } = await fetchData(route, MODERATOR, false, onlyLeaf, 'moderator');
+				assert.ok(!nodes.some((n) => n.type === 'error'), `unexpected error node: ${body}`);
+				assert.equal(nodes[3]?.type, 'data', body);
+				for (const re of expect) assert.match(body, re);
+			});
+			continue;
+		}
+		test(`F10 moderator ${name} ${mode}: 403 and no admin data`, async () => {
+			issued.length = 0;
+			const { body, nodes } = await fetchData(route, MODERATOR, false, onlyLeaf, 'moderator');
+			assert.ok(
+				nodes.some((n) => n.type === 'error' && n.status === 403),
+				`no 403 error node: ${body}`
+			);
+			assert.doesNotMatch(body, SECRETS);
+			assert.doesNotMatch(body, /memberCount/);
+			assert.deepEqual(
+				issued.filter((sql) => ADMIN_READS.test(sql)),
+				[],
+				'an admin-only query ran for a moderator'
+			);
+		});
+	}
 }
 
 const { requireGroupAdmin } = await import(here('../../../../lib/server/route-guards.ts'));

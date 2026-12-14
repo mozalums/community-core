@@ -1,19 +1,14 @@
 <script lang="ts">
-	import {
-		NEARBY_FIELDS,
-		previewedFields,
-		type NearbyFormValues,
-		type NearbyNumberField
-	} from '$lib/nearby';
+	import { NEARBY_FIELDS, type NearbyFormValues, type NearbyNumberField } from '$lib/nearby';
 	import type { ActionData, PageData } from './$types';
 
 	const { data, form }: { data: PageData; form: ActionData } = $props();
 
 	// Everything shown comes from the last server answer: the saved values on
-	// load, the posted ones after a preview or a refusal.
+	// load, the posted ones after a preview or a refusal. Only a preview answer
+	// carries lines, so only a preview can say a city matched nothing.
 	const v = $derived<NearbyFormValues>(form?.values ?? data.values);
-	const previewed = $derived(form && 'previewed' in form ? form.previewed : null);
-	const lines = $derived(form && 'lines' in form ? (form.lines ?? []) : []);
+	const lines = $derived(form && 'lines' in form ? form.lines : null);
 	const city = $derived(form && 'city' in form ? String(form.city ?? '') : '');
 
 	const number = (k: NearbyNumberField) => ({
@@ -44,7 +39,7 @@
 		<p class="rounded-md border border-accent p-3 text-sm">Saved.</p>
 	{/if}
 
-	<form method="POST" action={previewed ? '?/save' : '?/preview'} class="space-y-5">
+	<form method="POST" class="space-y-5">
 		<label class="flex items-center gap-2 text-sm text-gray-700 dark:text-neutral-300">
 			<input
 				type="checkbox"
@@ -155,26 +150,30 @@
 				</a>
 			</p>
 			<ul class="space-y-1 text-sm" data-preview-lines>
-				{#each lines as line, i (i)}
+				{#each lines ?? [] as line, i (i)}
 					<li>{line}</li>
 				{/each}
-				{#if previewed && city && lines.length === 0}
+				{#if lines && city && lines.length === 0}
 					<li>No place matches “{city}”</li>
 				{/if}
 			</ul>
 		</div>
 
-		{#if previewed}
-			{#each previewedFields(previewed) as [name, value] (name)}
-				<input type="hidden" {name} {value} />
-			{/each}
-		{/if}
-
-		<button
-			type="submit"
-			class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-accent-contrast shadow-sm transition hover:opacity-90"
-		>
-			{previewed ? 'Save' : 'Preview'}
-		</button>
+		<div class="flex gap-3">
+			<button
+				type="submit"
+				formaction="?/preview"
+				class="rounded-md border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 shadow-sm transition hover:bg-gray-50 dark:border-neutral-600 dark:text-neutral-200 dark:hover:bg-neutral-800"
+			>
+				Preview
+			</button>
+			<button
+				type="submit"
+				formaction="?/save"
+				class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-accent-contrast shadow-sm transition hover:opacity-90"
+			>
+				Save
+			</button>
+		</div>
 	</form>
 </section>

@@ -146,17 +146,6 @@ const FORM = {
 	tier3_km: '60'
 };
 
-// The form as Save posts it after a preview of the same values: the eight
-// fields again under the previewed_ names.
-function withPreview(form: Record<string, string>, over: Record<string, string> = {}) {
-	const shown: Record<string, string> = {};
-	for (const k of ['mode', 'km', 'tier1_pop', 'tier1_km', 'tier2_pop', 'tier2_km', 'tier3_km']) {
-		shown[`previewed_${k}`] = form[k];
-	}
-	shown.previewed_enabled = form.enabled === 'on' ? 'on' : 'off';
-	return { ...form, ...shown, ...over };
-}
-
 type Ev = Parameters<(typeof actions)['save']>[0];
 function event(
 	user: { email: string; subject: string } | null,
@@ -273,7 +262,7 @@ test(
 			tier2_pop: '900000',
 			tier3_km: '90'
 		};
-		const res = (await actions.save(event(ADMIN, withPreview(next)))) as {
+		const res = (await actions.save(event(ADMIN, next))) as {
 			saved: boolean;
 			values: unknown;
 		};
@@ -296,13 +285,13 @@ test(
 		assert.deepEqual(rows[0].before, DEFAULTS);
 		assert.deepEqual(rows[0].after, after);
 
-		await actions.save(event(ADMIN, withPreview(next)));
+		await actions.save(event(ADMIN, next));
 		assert.equal((await audits()).length, 1, 'an unchanged save wrote an audit row');
 	}
 );
 
 test('F8 R3: an unchanged save writes no audit row', opts, async () => {
-	const res = (await actions.save(event(ADMIN, withPreview(FORM)))) as { saved: boolean };
+	const res = (await actions.save(event(ADMIN, FORM))) as { saved: boolean };
 	assert.equal(res.saved, true);
 	assert.equal((await audits()).length, 0);
 });
@@ -323,9 +312,7 @@ test(
 			[{ tier3_km: '29' }, 'tier3_km', /at least the radius under the second/]
 		];
 		for (const [over, field, message] of cases) {
-			const res = (await actions.save(
-				event(ADMIN, withPreview({ ...FORM, mode: 'scaled', ...over }))
-			)) as {
+			const res = (await actions.save(event(ADMIN, { ...FORM, mode: 'scaled', ...over }))) as {
 				status: number;
 				data: { error: string; field: string; values: Record<string, unknown> };
 			};
@@ -356,9 +343,7 @@ test(
 	opts,
 	async () => {
 		for (const user of [OTHER_ADMIN, MEMBER]) {
-			const save = await refusal(() =>
-				actions.save(event(user, withPreview({ ...FORM, km: '9' })))
-			);
+			const save = await refusal(() => actions.save(event(user, { ...FORM, km: '9' })));
 			const preview = await refusal(() => actions.preview(event(user, FORM, 'preview')));
 			const markdown = await refusal(() =>
 				landing.actions.markdown(event(user, { md: '# x' }) as never)
@@ -374,7 +359,7 @@ test(
 
 test('F8 invariant: an audit failure rolls the settings save back', opts, async () => {
 	auditFails = true;
-	const res = (await actions.save(event(ADMIN, withPreview({ ...FORM, km: '9' })))) as {
+	const res = (await actions.save(event(ADMIN, { ...FORM, km: '9' }))) as {
 		status: number;
 	};
 	assert.equal(res.status, 500);
@@ -395,28 +380,23 @@ test(
 	}
 );
 
-type Answer = Record<string, unknown> & { lines?: string[]; previewed?: unknown };
+type Answer = Record<string, unknown> & { lines?: string[] };
 type Failure = { status: number; data: Answer };
 
 const flat = (t: string) => t.replace(/\s+/g, ' ');
-// The page an action's answer renders: its one button, its form action, its
-// hidden fields and its preview lines.
+// The page an action's answer renders: its submit buttons with the action each
+// posts to, its hidden fields and its preview lines.
 function page(answer: Answer) {
 	const body = render(Page, {
 		props: { data: { group: { slug: SLUG }, values: answer.values }, form: answer } as never
 	}).body.replace(/<!--[^>]*-->/g, '');
-	const buttons = body.match(/<button[^>]*>[\s\S]*?<\/button>/g) ?? [];
-	assert.equal(buttons.length, 1);
 	return {
 		body,
-		button: flat(buttons[0].replace(/<[^>]*>/g, '')).trim(),
-		action: body.match(/<form[^>]*action="([^"]*)"/)?.[1],
-		hidden: Object.fromEntries(
-			[...body.matchAll(/<input[^>]*type="hidden"[^>]*>/g)].map((m) => [
-				m[0].match(/name="([^"]*)"/)![1],
-				m[0].match(/value="([^"]*)"/)?.[1] ?? ''
-			])
-		),
+		buttons: (body.match(/<button[^>]*>[\s\S]*?<\/button>/g) ?? []).map((b) => [
+			flat(b.replace(/<[^>]*>/g, '')).trim(),
+			b.match(/formaction="([^"]*)"/)?.[1]
+		]),
+		hidden: body.match(/<input[^>]*type="hidden"[^>]*>/g) ?? [],
 		lines: [
 			...body
 				.split('data-preview-lines')[1]
@@ -426,9 +406,10 @@ function page(answer: Answer) {
 	};
 }
 
-const PREVIEWED = withPreview(FORM);
-const hiddenOf = (form: Record<string, string>) =>
-	Object.fromEntries(Object.entries(withPreview(form)).filter(([k]) => k.startsWith('previewed_')));
+const TWO_BUTTONS = [
+	['Preview', '?/preview'],
+	['Save', '?/save']
+];
 const SF_LINE = 'San Francisco, California, United States: 827,526 people';
 
 async function nothingSaved() {
@@ -436,12 +417,24 @@ async function nothingSaved() {
 	assert.equal((await audits()).length, 0, 'a preview audited');
 }
 
+// The posted values as the form renders them back.
+function echoed(shown: ReturnType<typeof page>, form: Record<string, string>) {
+	for (const k of ['km', 'tier1_pop', 'tier1_km', 'tier2_pop', 'tier2_km', 'tier3_km']) {
+		assert.match(shown.body, new RegExp(`<input[^>]*name="${k}"[^>]*value="${form[k]}"`), k);
+	}
+	const mode = form.mode === 'scaled' ? 'scaled' : 'single';
+	assert.match(shown.body, new RegExp(`<input[^>]*name="mode"[^>]*value="${mode}"[^>]*checked`));
+	const box = shown.body.match(/<input[^>]*name="enabled"[^>]*>/)![0];
+	assert.equal(/checked/.test(box), form.enabled === 'on', 'enabled');
+	assert.match(shown.body, new RegExp(`<input[^>]*name="city"[^>]*value="${form.city ?? ''}"`));
+}
+
 test(
-	'F8 R4: ?/preview for San Francisco in each mode renders its line, the hidden values and Save, saving nothing',
+	'F8 R4: ?/preview for San Francisco in each mode renders its line and the posted values, saving nothing',
 	opts,
 	async () => {
 		const cases: [Record<string, string>, string][] = [
-			[{ ...FORM, city: 'San Francisco' }, `${SF_LINE}, 50 km`],
+			[{ ...FORM, km: '25', city: 'San Francisco' }, `${SF_LINE}, 25 km`],
 			[{ ...FORM, mode: 'scaled', city: 'San Francisco' }, `${SF_LINE}, 60 km`],
 			[
 				{ ...FORM, mode: 'scaled', tier2_pop: '900000', city: 'San Francisco' },
@@ -451,50 +444,42 @@ test(
 		];
 		for (const [form, line] of cases) {
 			const answer = (await actions.preview(event(ADMIN, form, 'preview'))) as Answer;
+			assert.equal(answer.saved, undefined);
 			const shown = page(answer);
 			assert.equal(shown.lines[0], line, JSON.stringify(form));
 			assert.ok(shown.lines.length <= 5);
-			assert.equal(shown.button, 'Save');
-			assert.equal(shown.action, '?/save');
-			assert.deepEqual(shown.hidden, hiddenOf(form));
-			assert.match(shown.body, /<input[^>]*name="city"[^>]*value="San Francisco"/);
+			assert.deepEqual(shown.buttons, TWO_BUTTONS);
+			assert.deepEqual(shown.hidden, []);
+			echoed(shown, form);
 		}
 		await nothingSaved();
 	}
 );
 
 test('F8 R4: ?/preview for Springfield renders several lines, at most 5', opts, async () => {
-	const shown = page(
-		(await actions.preview(event(ADMIN, { ...FORM, city: 'Springfield' }, 'preview'))) as Answer
-	);
+	const form = { ...FORM, city: 'Springfield' };
+	const shown = page((await actions.preview(event(ADMIN, form, 'preview'))) as Answer);
 	assert.equal(shown.lines.length, 5);
 	assert.ok(shown.lines.every((l) => l.startsWith('Springfield, ') && l.endsWith(', 50 km')));
 	assert.ok(new Set(shown.lines).size > 1, 'one Springfield described five times');
-	assert.equal(shown.button, 'Save');
-	assert.deepEqual(shown.hidden, hiddenOf(FORM));
+	echoed(shown, form);
 	await nothingSaved();
 });
 
 test(
-	'F8 R4: ?/preview for an unmatched city says so, an empty city shows no line, both rendering Save',
+	'F8 R4: ?/preview for an unmatched city says so and an empty city shows no line, saving nothing',
 	opts,
 	async () => {
-		const missed = page(
-			(await actions.preview(
-				event(ADMIN, { ...FORM, city: 'Qwzxv Plorbtown' }, 'preview')
-			)) as Answer
-		);
+		const unmatched = { ...FORM, km: '25', city: 'Qwzxv Plorbtown' };
+		const missed = page((await actions.preview(event(ADMIN, unmatched, 'preview'))) as Answer);
 		assert.deepEqual(missed.lines, ['No place matches “Qwzxv Plorbtown”']);
-		assert.equal(missed.button, 'Save');
-		assert.deepEqual(missed.hidden, hiddenOf(FORM));
+		echoed(missed, unmatched);
 
 		for (const city of ['', '   ']) {
-			const empty = page(
-				(await actions.preview(event(ADMIN, { ...FORM, city }, 'preview'))) as Answer
-			);
+			const form = { ...FORM, km: '25', city };
+			const empty = page((await actions.preview(event(ADMIN, form, 'preview'))) as Answer);
 			assert.deepEqual(empty.lines, []);
-			assert.equal(empty.button, 'Save');
-			assert.deepEqual(empty.hidden, hiddenOf(FORM));
+			echoed(empty, { ...form, city: '' });
 		}
 		const absent = page((await actions.preview(event(ADMIN, FORM, 'preview'))) as Answer);
 		assert.deepEqual(absent.lines, []);
@@ -503,19 +488,15 @@ test(
 );
 
 test(
-	'F8 R4: ?/save with the previewed values saves and renders Saved and Preview; the city does not matter',
+	'F8 R3: ?/save with no prior preview saves the posted values and renders Saved; the city does not matter',
 	opts,
 	async () => {
 		const next = { ...FORM, mode: 'scaled', tier3_km: '90' };
-		const answer = (await actions.save(
-			event(ADMIN, { ...withPreview(next), city: 'Springfield' })
-		)) as Answer;
+		const answer = (await actions.save(event(ADMIN, { ...next, city: 'Springfield' }))) as Answer;
 		assert.equal(answer.saved, true);
 		const shown = page(answer);
 		assert.match(flat(shown.body), /Saved\./);
-		assert.equal(shown.button, 'Preview');
-		assert.equal(shown.action, '?/preview');
-		assert.deepEqual(shown.hidden, {});
+		assert.deepEqual(shown.buttons, TWO_BUTTONS);
 		assert.deepEqual(shown.lines, []);
 		assert.match(shown.body, /<input[^>]*name="tier3_km"[^>]*value="90"/);
 		assert.deepEqual(await settings(), { ...DEFAULTS, nearby_scaled: true, nearby_tier3_km: 90 });
@@ -524,55 +505,25 @@ test(
 );
 
 test(
-	'F8 R4: ?/save after a value changed, or with the hidden values missing, saves nothing and previews instead',
+	'F8 R3: an invalid value on either action fails 400 with the values echoed, saving nothing',
 	opts,
 	async () => {
-		const changed = { ...FORM, km: '25', city: 'San Francisco' };
-		const posts: [string, Record<string, string>][] = [
-			['km changed', { ...PREVIEWED, km: '25', city: 'San Francisco' }],
-			['enabled changed', { ...PREVIEWED, enabled: '', km: '25', city: 'San Francisco' }],
-			['hidden missing', changed],
-			['one hidden missing', (({ previewed_tier3_km: _, ...rest }) => rest)(withPreview(changed))]
-		];
-		for (const [name, form] of posts) {
-			const answer = (await actions.save(event(ADMIN, form))) as Answer;
-			const expected = (await actions.preview(event(ADMIN, form, 'preview'))) as Answer;
-			assert.deepEqual(answer, expected, name);
-			assert.equal(answer.saved, undefined, name);
-			const shown = page(answer);
-			assert.equal(shown.button, 'Save', name);
-			assert.equal(shown.action, '?/save', name);
-			assert.deepEqual(shown.hidden, hiddenOf(form), name);
-			assert.ok(shown.lines[0].startsWith(SF_LINE), name);
-			assert.match(shown.body, /<input[^>]*name="km"[^>]*value="25"/, name);
+		const bad = { ...FORM, mode: 'scaled', km: '0', tier2_pop: '900000', city: 'San Francisco' };
+		for (const name of ['preview', 'save'] as const) {
+			const res = (await actions[name](event(ADMIN, bad, name))) as unknown as Failure;
+			assert.equal(res.status, 400, name);
+			assert.equal(res.data.field, 'km', name);
+			assert.match(String(res.data.error), /1 to 200 km/, name);
+			assert.equal(res.data.saved, undefined, name);
+			const shown = page(res.data);
+			assert.deepEqual(shown.lines, [], name);
+			assert.deepEqual(shown.buttons, TWO_BUTTONS, name);
+			assert.match(shown.body, /<input[^>]*name="km"[^>]*value="0"[^>]*aria-invalid="true"/, name);
+			echoed(shown, bad);
 		}
 		await nothingSaved();
 	}
 );
-
-test('F8 R3: an invalid value on either action fails 400 and renders Preview', opts, async () => {
-	const bad = { ...FORM, km: '0', city: 'San Francisco' };
-	for (const [name, ev] of [
-		['preview', event(ADMIN, bad, 'preview')],
-		[
-			'save, previewed valid',
-			event(ADMIN, { ...withPreview(FORM), km: '0', city: 'San Francisco' })
-		],
-		['save, previewed equal', event(ADMIN, withPreview(bad))],
-		['save, no hidden', event(ADMIN, bad)]
-	] as const) {
-		const run = name === 'preview' ? actions.preview : actions.save;
-		const res = (await run(ev)) as unknown as Failure;
-		assert.equal(res.status, 400, name);
-		assert.equal(res.data.field, 'km', name);
-		const shown = page(res.data);
-		assert.equal(shown.button, 'Preview', name);
-		assert.equal(shown.action, '?/preview', name);
-		assert.deepEqual(shown.hidden, {}, name);
-		assert.match(shown.body, /<input[^>]*name="km"[^>]*value="0"[^>]*aria-invalid="true"/, name);
-	}
-	await nothingSaved();
-});
 
 test(
 	'F8 R3 invariant: a location save changes no column outside the eight nearby settings',
@@ -589,7 +540,7 @@ test(
 			return rows[0].rest;
 		};
 		const before = await untouched();
-		const result = (await actions.save(event(ADMIN, withPreview({ ...FORM, km: '25' })))) as {
+		const result = (await actions.save(event(ADMIN, { ...FORM, km: '25' }))) as {
 			saved: boolean;
 		};
 		assert.equal(result.saved, true);

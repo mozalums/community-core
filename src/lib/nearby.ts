@@ -117,28 +117,6 @@ export function readNearbyForm(form: { get(name: string): unknown }): NearbyForm
 	return out;
 }
 
-// The hidden fields a preview emits hold the eight values it showed under
-// these names, so Save can tell whether the form still holds them.
-export const PREVIEWED_PREFIX = 'previewed_';
-const FORM_NAMES = ['enabled', 'mode', ...Object.values(NEARBY_FIELDS).map((f) => f.name)];
-
-export function previewedFields(v: NearbyFormValues): [string, string][] {
-	return [
-		['enabled', v.enabled ? 'on' : 'off'],
-		['mode', v.scaled ? 'scaled' : 'single'],
-		...(Object.entries(NEARBY_FIELDS) as [NearbyNumberField, { name: string }][]).map(
-			([k, f]): [string, string] => [f.name, v[k]]
-		)
-	].map(([n, value]) => [PREVIEWED_PREFIX + n, value]);
-}
-
-// The previewed values, or null when any of the eight hidden fields is absent.
-export function readPreviewedForm(form: { get(name: string): unknown }): NearbyFormValues | null {
-	const get = (name: string) => form.get(PREVIEWED_PREFIX + name);
-	if (FORM_NAMES.some((n) => get(n) === null || get(n) === undefined)) return null;
-	return readNearbyForm({ get });
-}
-
 export type NearbyProblem = { field: string; message: string };
 
 // The settings the values name, or the first rule they break, by the field

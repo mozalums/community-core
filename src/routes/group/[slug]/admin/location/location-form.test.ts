@@ -7,9 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compile } from 'svelte/compiler';
 
 // F8: the location settings page as the server renders it. It is one plain
-// form with no client code, so this is what every browser gets: the button
-// posts to ?/preview until a preview succeeds, then reads Save and posts to
-// ?/save with the previewed values in hidden fields.
+// form with no client code, so this is what every browser gets: two submit
+// buttons, Preview posting the form to ?/preview and Save posting it to ?/save.
 
 register(
 	'data:text/javascript,' +
@@ -57,19 +56,17 @@ const html = (form: unknown = null) =>
 	render(Page, { props: { data: DATA, form } as never }).body.replace(/<!--[^>]*-->/g, '');
 const flat = (s: string) => s.replace(/\s+/g, ' ');
 
-const button = (body: string) => {
-	const all = body.match(/<button[^>]*>[\s\S]*?<\/button>/g) ?? [];
-	assert.equal(all.length, 1, 'the form has more than one button');
-	return flat(all[0].replace(/<[^>]*>/g, '')).trim();
-};
-const action = (body: string) => body.match(/<form[^>]*action="([^"]*)"/)?.[1];
-const hidden = (body: string) =>
-	Object.fromEntries(
-		[...body.matchAll(/<input[^>]*type="hidden"[^>]*>/g)].map((m) => [
-			m[0].match(/name="([^"]*)"/)![1],
-			m[0].match(/value="([^"]*)"/)?.[1] ?? ''
-		])
-	);
+// Every submit button on the page, its text and the action it posts to.
+const buttons = (body: string) =>
+	(body.match(/<button[^>]*>[\s\S]*?<\/button>/g) ?? []).map((b) => [
+		flat(b.replace(/<[^>]*>/g, '')).trim(),
+		b.match(/formaction="([^"]*)"/)?.[1]
+	]);
+const TWO_BUTTONS = [
+	['Preview', '?/preview'],
+	['Save', '?/save']
+];
+const hidden = (body: string) => body.match(/<input[^>]*type="hidden"[^>]*>/g) ?? [];
 const lines = (body: string) =>
 	[
 		...body
@@ -105,48 +102,36 @@ test('F8 R3: one POST form holds every control, with the saved values', () => {
 	assert.match(flat(body), /Larger cities:/);
 });
 
-test('F8 R4: the page first offers Preview to ?/preview, with a plain city input below the radii', () => {
+test('F8 R4: the form has a Preview and a Save button, with a plain city input below the radii', () => {
 	const body = html();
-	assert.equal(button(body), 'Preview');
-	assert.equal(action(body), '?/preview');
-	assert.deepEqual(hidden(body), {});
+	assert.deepEqual(buttons(body), TWO_BUTTONS);
+	assert.doesNotMatch(body, /<form[^>]*action=/);
+	assert.deepEqual(hidden(body), []);
 	assert.ok(body.indexOf('name="tier3_km"') < body.indexOf('id="preview-city"'));
 	assert.match(body, /<input[^>]*id="preview-city"[^>]*name="city"[^>]*type="text"/);
 	assert.match(body, /Places: <a[^>]*geonames/);
 	assert.deepEqual(lines(body), []);
 });
 
-test('F8 R4: a preview renders its lines, the posted values, hidden previewed values and Save', () => {
+test('F8 R4: a preview renders its lines and the posted values, and keeps both buttons', () => {
 	const values = { ...VALUES, scaled: true, tier2Pop: '900000' };
 	const line = `${SF.label}: 827,526 people, 30 km`;
-	const body = html({ previewed: values, values, city: 'San Francisco', lines: [line] });
+	const body = html({ values, city: 'San Francisco', lines: [line] });
 	assert.deepEqual(lines(body), [line]);
-	assert.equal(button(body), 'Save');
-	assert.equal(action(body), '?/save');
+	assert.deepEqual(buttons(body), TWO_BUTTONS);
+	assert.deepEqual(hidden(body), []);
 	assert.match(body, /<input[^>]*name="tier2_pop"[^>]*value="900000"/);
 	assert.match(body, /<input[^>]*name="city"[^>]*value="San Francisco"/);
-	assert.deepEqual(hidden(body), {
-		previewed_enabled: 'on',
-		previewed_mode: 'scaled',
-		previewed_km: '50',
-		previewed_tier1_pop: '50000',
-		previewed_tier1_km: '15',
-		previewed_tier2_pop: '900000',
-		previewed_tier2_km: '30',
-		previewed_tier3_km: '60'
-	});
 });
 
 test('F8 R4: a preview of a city that resolves to nothing says so; an empty city shows no line', () => {
-	const missed = html({ previewed: VALUES, values: VALUES, city: 'Nowhereville', lines: [] });
+	const missed = html({ values: VALUES, city: 'Nowhereville', lines: [] });
 	assert.deepEqual(lines(missed), ['No place matches “Nowhereville”']);
-	assert.equal(button(missed), 'Save');
-	const empty = html({ previewed: VALUES, values: VALUES, city: '', lines: [] });
+	const empty = html({ values: VALUES, city: '', lines: [] });
 	assert.deepEqual(lines(empty), []);
-	assert.equal(button(empty), 'Save');
 });
 
-test('F8 R3: a refused value shows the rule, keeps what the admin typed and leaves Preview', () => {
+test('F8 R3: a refused value shows the rule and keeps what the admin typed, with no preview line', () => {
 	const body = html({
 		error: 'Radius for every city must be a whole number from 1 to 200 km.',
 		field: 'km',
@@ -155,17 +140,17 @@ test('F8 R3: a refused value shows the rule, keeps what the admin typed and leav
 	});
 	assert.match(flat(body), /Radius for every city must be a whole number from 1 to 200 km/);
 	assert.match(body, /<input[^>]*name="km"[^>]*value="201"[^>]*aria-invalid="true"/);
-	assert.equal(button(body), 'Preview');
-	assert.equal(action(body), '?/preview');
-	assert.deepEqual(hidden(body), {});
+	assert.match(body, /<input[^>]*name="city"[^>]*value="San Francisco"/);
+	assert.deepEqual(lines(body), []);
+	assert.deepEqual(buttons(body), TWO_BUTTONS);
 });
 
-test('F8 R4: after a save the page shows the saved values, Saved and Preview', () => {
+test('F8 R3: after a save the page shows the saved values and Saved', () => {
 	const body = html({ saved: true, values: { ...VALUES, km: '25' } });
 	assert.match(flat(body), /Saved\./);
 	assert.match(body, /<input[^>]*name="km"[^>]*value="25"/);
-	assert.equal(button(body), 'Preview');
-	assert.deepEqual(hidden(body), {});
+	assert.deepEqual(buttons(body), TWO_BUTTONS);
+	assert.deepEqual(hidden(body), []);
 });
 
 test('F8 R3: the page source holds no use:enhance and no client form state', () => {

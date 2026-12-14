@@ -1339,10 +1339,22 @@ export const MIGRATIONS: Migration[] = [
 		// table with codes left out. The one migration 29 loaded took them from
 		// cities500's unlabeled column, so "SFO" named San Francisco and "SAN"
 		// San Diego, and a city search widened around an airport code.
+		//
+		// migrate() applies every pending migration in one transaction, and
+		// loaded_at defaults to now(), which is fixed for that transaction. A
+		// snapshot stamped with this transaction's now() was loaded by
+		// migration 29 from this same file moments ago, so a fresh database
+		// loads the gazetteer once instead of twice.
 		version: 31,
 		name: 'geo_places_named_aliases',
 		sql: '',
-		run: loadGeoSnapshot
+		run: async (client) => {
+			const { rows } = await client.query<{ current: boolean }>(
+				`SELECT loaded_at = now() AS current FROM geo_snapshot`
+			);
+			if (rows[0]?.current) return 'geo: snapshot loaded earlier in this migration run';
+			return loadGeoSnapshot(client);
+		}
 	}
 ];
 

@@ -234,16 +234,7 @@ function post(user: typeof OUTSIDER | null) {
 		tier2_pop: '500000',
 		tier2_km: '30',
 		tier3_km: '60',
-		city: 'Springfield',
-		// The location save writes only the values its last preview showed.
-		previewed_enabled: 'off',
-		previewed_mode: 'single',
-		previewed_km: '50',
-		previewed_tier1_pop: '50000',
-		previewed_tier1_km: '15',
-		previewed_tier2_pop: '500000',
-		previewed_tier2_km: '30',
-		previewed_tier3_km: '60'
+		city: 'Springfield'
 	}))
 		body.set(k, v);
 	const url = new URL(`http://localhost/group/${GROUP.slug}/admin`);

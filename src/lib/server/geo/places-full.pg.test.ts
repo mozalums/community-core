@@ -3,7 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
 import { COUNTRIES } from '../../data/field-options';
-import { migrate } from '../migrations';
+import { MIGRATIONS, migrate } from '../migrations';
 import { isolateGeo } from './geo-fixture';
 import { GEO_SNAPSHOT_FILE, inCountry, loadGeoSnapshot } from './places';
 import { parseSnapshot } from './snapshot';
@@ -66,6 +66,43 @@ test(
 			        (SELECT snapshot_date::text FROM geo_snapshot) AS date`
 			);
 			assert.deepEqual(rows[0], { places: file.places.length, date: file.date });
+		} finally {
+			await c.query('ROLLBACK');
+			c.release();
+		}
+	}
+);
+
+// Migration 31 replaces the code-bearing aliases a database loaded before it.
+// On a new database migration 29 has just loaded this same file in the same
+// transaction, and a second full load would double what every migrating test
+// file spends; a database loaded by an earlier deploy still reloads.
+test(
+	'F8 R2: migration 31 reloads a snapshot an earlier run loaded and skips one this run loaded',
+	opts,
+	async () => {
+		const m31 = MIGRATIONS.find((m) => m.version === 31)!;
+		const SF = 5391959;
+		const sfo = async () =>
+			(
+				await c.query(
+					`SELECT count(*)::int AS n FROM geo_place_name WHERE place_id = $1 AND name_folded = 'sfo'`,
+					[SF]
+				)
+			).rows[0].n;
+		const c = await pool!.connect();
+		try {
+			await c.query('BEGIN');
+			await isolateGeo(c);
+			await loadGeoSnapshot(c);
+			await c.query(`INSERT INTO geo_place_name (place_id, name_folded) VALUES ($1, 'sfo')`, [SF]);
+			const skipped = await m31.run!(c);
+			assert.equal(await sfo(), 1, 'migration 31 reloaded the snapshot this run loaded');
+
+			await c.query(`UPDATE geo_snapshot SET loaded_at = now() - interval '1 day'`);
+			const reloaded = await m31.run!(c);
+			assert.notEqual(reloaded, skipped);
+			assert.equal(await sfo(), 0, 'an earlier load kept its airport-code alias');
 		} finally {
 			await c.query('ROLLBACK');
 			c.release();

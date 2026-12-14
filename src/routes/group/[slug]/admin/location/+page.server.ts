@@ -11,8 +11,8 @@ import {
 	nearbyPreviewLine,
 	parseNearby,
 	readNearbyForm,
-	readPreviewedForm,
-	type NearbyFormValues
+	type NearbyFormValues,
+	type NearbyProblem
 } from '$lib/nearby';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -21,49 +21,37 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 	return { values: nearbyFormValues(group) };
 };
 
-// The answer to a preview: the posted values echoed into the form, one line
-// per place the city resolves to as search resolves it, and the same values
-// as the previewed ones a Save must match. A refused value previews nothing,
-// so the button stays Preview.
-async function preview(form: FormData, values: NearbyFormValues) {
-	const city = String(form.get('city') ?? '').trim();
-	const parsed = parseNearby(values);
-	if (parsed.problem) {
-		return fail(400, { error: parsed.problem.message, field: parsed.problem.field, values, city });
-	}
-	const places = city ? await placesForQuery({ query }, city) : [];
-	const lines = places
-		.slice(0, MAX_QUERY_PLACES)
-		.map((p) =>
-			nearbyPreviewLine({ label: placeLabel(p), population: p.population }, parsed.settings)
-		);
-	return { previewed: values, values, city, lines };
-}
-
-// Save commits only the settings the last preview showed: the posted values
-// must parse to the same eight the hidden previewed fields hold.
-function matchesPreview(values: NearbyFormValues, form: FormData): boolean {
-	const shown = readPreviewedForm(form);
-	if (!shown) return false;
-	const a = parseNearby(values);
-	const b = parseNearby(shown);
-	if (!a.settings || !b.settings) return false;
-	return JSON.stringify(nearbyColumns(a.settings)) === JSON.stringify(nearbyColumns(b.settings));
+// A refused value fails 400 naming the field and the rule, with what the admin
+// typed echoed back into the form.
+function refuse(problem: NearbyProblem, values: NearbyFormValues, city: string) {
+	return fail(400, { error: problem.message, field: problem.field, values, city });
 }
 
 export const actions: Actions = {
 	preview: async ({ request, params, locals }) => {
 		await requireGroupAdmin(params, locals);
 		const form = await request.formData();
-		return preview(form, readNearbyForm(form));
+		const values = readNearbyForm(form);
+		const city = String(form.get('city') ?? '').trim();
+		const parsed = parseNearby(values);
+		if (parsed.problem) return refuse(parsed.problem, values, city);
+		const places = city ? await placesForQuery({ query }, city) : [];
+		const lines = places
+			.slice(0, MAX_QUERY_PLACES)
+			.map((p) =>
+				nearbyPreviewLine({ label: placeLabel(p), population: p.population }, parsed.settings)
+			);
+		return { values, city, lines };
 	},
 
 	save: async ({ request, params, locals }) => {
 		const group = await requireGroupAdmin(params, locals);
 		const form = await request.formData();
 		const values = readNearbyForm(form);
-		if (!matchesPreview(values, form)) return preview(form, values);
-		const next = parseNearby(values).settings!;
+		const parsed = parseNearby(values);
+		if (parsed.problem)
+			return refuse(parsed.problem, values, String(form.get('city') ?? '').trim());
+		const next = parsed.settings;
 
 		try {
 			const changed = await withTransaction(async (client) => {

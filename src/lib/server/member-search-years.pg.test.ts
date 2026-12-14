@@ -109,3 +109,12 @@ test('several years combine with AND over an open bound', opts, async () => {
 	assert.ok(!found.includes('Span 2008 2012'), 'a span ending in 2012 does not reach 2015');
 	assert.deepEqual(found, ['Start 2008', 'Start 2008 End Empty'].sort());
 });
+
+test('F8 regression: nearby results obey the tenure year filter', opts, async () => {
+  await pool!.query(`UPDATE member SET city = 'San Francisco', place_id = 5391959 WHERE group_id = $1`, [GROUP.id]);
+  const expected = await directory('2010');
+  assert.equal(expected.length, 6);
+  const actual = await directory('San Francisco 2010');
+  console.log('year 2010:', { expected, actual });
+  assert.deepEqual(actual, expected);
+});

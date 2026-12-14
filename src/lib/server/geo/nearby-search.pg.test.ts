@@ -269,3 +269,10 @@ test('F8 review R2: every exact name resolves, including Bath', opts, async () =
   const actual = (await placesForQuery(pool!, 'Bath')).map(p => p.id).sort((a,b) => a-b);
   assert.deepEqual(actual, exact.rows.map(p => p.id));
 });
+
+test('F8 regression: nearby results obey a negated query term', opts, async () => {
+  const got = await names('-San Francisco');
+  console.log('negated San with Francisco:', got);
+  assert.ok(!got.includes('Ada'), 'San Francisco contains the excluded word San');
+  assert.ok(got.includes('Francisco Sanchez'), 'a passing text match must remain');
+});

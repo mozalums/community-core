@@ -80,7 +80,7 @@ A skin is a directory, selected at build time by `SKIN_DIR`, holding `skin.yaml`
 | `pnpm build`                        | Production build into `build/`                                |
 | `pnpm preview`                      | Serve the production build on port 5880                       |
 | `pnpm migrate`                      | Apply pending migrations                                      |
-| `pnpm seed`                         | The default group, sample members, `ADMIN_SUBJECTS` as admins |
+| `pnpm seed`                         | The default group and sample members                          |
 | `pnpm export-members <slug>`        | Roster as CSV                                                 |
 | `pnpm import-members <slug> <file>` | Roster import, a dry run unless `--apply`                     |
 | `pnpm prune-audit`                  | Prune the audit trail now                                     |

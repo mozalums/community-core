@@ -21,8 +21,15 @@
 	const sourceValues = (): NearbyFormValues => ({ ...(form?.values ?? data.values) });
 	const sourcePlace = (): Place | null =>
 		form && 'place' in form ? ((form.place as Place | null) ?? null) : null;
+	// The query a no-JavaScript preview found no place for. Like the line,
+	// it belongs to the text in the city input, so any edit there retires it.
+	const sourceMissed = (): string | null =>
+		form && 'previewed' in form && !sourcePlace() && 'city' in form && form.city
+			? String(form.city)
+			: null;
 	let v = $state(sourceValues());
 	let place = $state<Place | null>(sourcePlace());
+	let missed = $state<string | null>(sourceMissed());
 	// Counts population requests, so only the answer to the latest one, for
 	// the city still picked, sets the preview.
 	let asked = 0;
@@ -43,6 +50,7 @@
 				if (f !== answered) {
 					asked++;
 					place = sourcePlace();
+					missed = sourceMissed();
 				}
 			}
 			answered = f;
@@ -90,6 +98,15 @@
 		} catch {
 			// No preview; the settings still save.
 		}
+	}
+
+	// Any edit to the city text, picked or not, retires every answer about
+	// the previous text: the line, a no-match message and a population
+	// request still in flight.
+	function onedit() {
+		asked++;
+		place = null;
+		missed = null;
 	}
 
 	const number = (k: NearbyNumberField) => ({
@@ -242,7 +259,7 @@
 				City
 			</label>
 			<div class="flex items-start gap-2">
-				<div class="w-72">
+				<div class="w-72" oninput={onedit}>
 					{#key form}
 						<PlacePicker
 							id="preview-city"
@@ -269,8 +286,8 @@
 					{line}
 				{:else if place && parsed.problem}
 					{parsed.problem.message}
-				{:else if city && form && 'previewed' in form && !place}
-					No place on the list matches “{city}”.
+				{:else if missed}
+					No place on the list matches “{missed}”.
 				{/if}
 			</p>
 		</div>

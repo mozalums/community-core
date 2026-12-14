@@ -84,3 +84,33 @@ test('F8 R4: clearing the city after Preview then Save clears the previous previ
     assert.equal((await page.locator('[data-preview-line]').innerText()).trim(), '');
   } finally { await browser.close(); }
 });
+
+test('F8 R4 invariant: clearing a previewed city clears feedback for that city', async () => {
+  const {browser,page} = await setup({previewed:true,values:VALUES,city:'San Francisco',place:SF,line:SF.label+': 827,526 people, 50 km'});
+  try {
+    await page.locator('#preview-city').fill('');
+    const state = {
+      city: await page.locator('#preview-city').inputValue(),
+      picks: await page.locator('[name="city:place"]').count(),
+      feedback: (await page.locator('[data-preview-line]').innerText()).trim()
+    };
+    console.log('after clearing a previewed city', state);
+    assert.deepEqual(state, {city:'',picks:0,feedback:''});
+  } finally { await browser.close(); }
+});
+
+test('F8 R4 invariant: editing an unmatched city clears feedback for the old query', async () => {
+  const {browser,page} = await setup({previewed:true,values:VALUES,city:'NoSuchCity',place:null,line:null});
+  try {
+    assert.match(await page.locator('[data-preview-line]').innerText(), /NoSuchCity/);
+    await page.locator('#preview-city').fill('San Francisco');
+    await page.getByRole('option').waitFor();
+    const state = {
+      city: await page.locator('#preview-city').inputValue(),
+      picks: await page.locator('[name="city:place"]').count(),
+      feedback: (await page.locator('[data-preview-line]').innerText()).trim()
+    };
+    console.log('after editing an unmatched city', state);
+    assert.deepEqual(state, {city:'San Francisco',picks:0,feedback:''});
+  } finally { await browser.close(); }
+});

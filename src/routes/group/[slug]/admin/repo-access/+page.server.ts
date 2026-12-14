@@ -54,13 +54,11 @@ const OUTCOME: Record<string, string> = {
 };
 
 // Every decision action: the configured group's admins only, the admin's own
-// identity for the audit row, and the posted member id. Anyone else, an admin
-// of another group included, gets the same 404 an unconfigured group's page
-// does, before the form is read.
+// identity for the audit row, and the posted member id. Anyone without the
+// grant gets the 403 every other admin action gives, before the form is read;
+// an admin of a group repo access does not name gets that page's 404.
 async function decision(event: RequestEvent) {
-	const { group } = await configuredGroup(event.params, event.locals).catch((e) => {
-		throw (e as { status?: number }).status === 403 ? error(404, 'Not found') : e;
-	});
+	const { group } = await configuredGroup(event.params, event.locals);
 	const user = event.locals.user!;
 	const form = await event.request.formData();
 	return {

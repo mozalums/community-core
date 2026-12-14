@@ -926,7 +926,8 @@ const SKIN_SUBJECT: Record<string, string> = {
 // Only that one literal is set aside; any other selection in them still counts.
 const DEFAULT_SKIN_CHILD = new Set([
 	'src/lib/server/repo-access-db-isolation.review-probe.test.ts',
-	'src/lib/server/geo/f7-round2-backfill.pg.test.ts'
+	'src/lib/server/geo/f7-round2-backfill.pg.test.ts',
+	'src/lib/server/f10-status-matrix.test.ts'
 ]);
 const DEFAULT_SKIN_FOR_CHILD = /SKIN_DIR: ?'skin\/default'/g;
 

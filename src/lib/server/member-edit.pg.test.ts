@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import pg from 'pg';
+import { NEARBY_DEFAULTS } from '$lib/nearby';
 
 // Profile save and delete against a real Postgres, the only roster: a delete
 // reports success only once the member row is gone. It runs on the default
@@ -59,6 +60,7 @@ const GROUP = {
 	showcaseEnabled: true,
 	showcaseMax: null,
 	showcaseRandom: false,
+	...NEARBY_DEFAULTS,
 	status: 'active'
 };
 mock.module('$lib/server/groups', {

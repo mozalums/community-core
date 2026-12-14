@@ -5,6 +5,8 @@ import { bindSubject } from '$lib/server/member-write';
 import { ownsMemberRow } from '$lib/server/member-write-core';
 import { emailMd5, ensureAvatarRows } from '$lib/server/avatars';
 import { isUuid } from '$lib/group-nav';
+import { NEARBY_COLUMNS, nearbyFromRow, nearbyRadiusKm, type NearbyRow } from '$lib/nearby';
+import { placesForQuery } from '$lib/server/geo/places';
 import {
 	CHECKED_SQL_VALUES,
 	DEFAULT_FIELD_SCHEMA,
@@ -465,7 +467,10 @@ export async function searchMembers(
 	const field = (keyParam: string) => `member.data->>${keyParam}`;
 	const isTrue = (b: string) => `coalesce((${b}), FALSE)`;
 
-	const run = async (join: 'AND' | 'OR', fuzzy: boolean): Promise<SearchHit[]> => {
+	// The members any pass may return: the group's active members, narrowed by
+	// the field filters and the city. The word passes and the place search
+	// both start here, so neither can loosen a filter.
+	const scope = () => {
 		const where: string[] = [`group_id = $1`, `status = 'active'`];
 		const params: unknown[] = [groupId];
 		const param = (v: unknown) => {
@@ -493,6 +498,11 @@ export async function searchMembers(
 				searchesCity ? `${fold('city')} ILIKE ${likeOf(param(city))} ESCAPE '\\'` : 'FALSE'
 			);
 		}
+		return { where, params, param };
+	};
+
+	const run = async (join: 'AND' | 'OR', fuzzy: boolean): Promise<SearchHit[]> => {
+		const { where, params, param } = scope();
 
 		// With no free text there's no relevance score. It can't be `0` (a bare
 		// integer in ORDER BY is read as an ordinal column position → error) nor a
@@ -709,17 +719,71 @@ export async function searchMembers(
 		return rows.map((r) => ({ ...mapMember(r), matched: groupMatches(r.matched, typedTerms) }));
 	};
 
+	// Members at or around the places the whole query names, the same-place
+	// ones first, then the rest nearest first. Each place is searched with its
+	// own radius, so a name several places share searches around each of them.
+	// The place link derives from the city, so a skin that keeps the city
+	// private never gets this search: it would answer where a member lives.
+	const nearby = async (): Promise<SearchHit[]> => {
+		if (!searchesCity || !terms.length) return [];
+		const places = await placesForQuery({ query }, opts.q ?? '');
+		if (!places.length) return [];
+		const { rows: settingRows } = await query<NearbyRow>(
+			`SELECT ${NEARBY_COLUMNS} FROM "group" WHERE id = $1`,
+			[groupId]
+		);
+		if (!settingRows[0]) return [];
+		const s = nearbyFromRow(settingRows[0]);
+		const { where, params, param } = scope();
+		const ids = param(places.map((p) => p.id));
+		const metres = param(places.map((p) => nearbyRadiusKm(s, p.population) * 1000));
+		const widen = param(s.nearbyEnabled);
+		params.push(RESULT_CAP);
+		const { rows } = await query<MemberRow>(
+			`WITH centre AS (
+			   SELECT c.id, ll_to_earth(c.lat, c.lon) AS e, r.m
+			     FROM unnest(${ids}::int[], ${metres}::float8[]) AS r(id, m)
+			     JOIN geo_place c ON c.id = r.id
+			 ), near AS (
+			   SELECT near_id, bool_or(same) AS same, min(dist) AS dist
+			     FROM (SELECT c.id AS near_id, TRUE AS same, 0::float8 AS dist FROM centre c
+			           UNION ALL
+			           SELECT p.id, FALSE, earth_distance(c.e, ll_to_earth(p.lat, p.lon))
+			             FROM centre c
+			             JOIN geo_place p ON earth_box(c.e, c.m) @> ll_to_earth(p.lat, p.lon)
+			            WHERE ${widen}::boolean
+			              AND earth_distance(c.e, ll_to_earth(p.lat, p.lon)) <= c.m) x
+			    GROUP BY near_id
+			 )
+			 SELECT ${SELECT_COLS}
+			   FROM member JOIN near ON near.near_id = member.place_id
+			  WHERE ${where.join(' AND ')}
+			  ORDER BY near.same DESC, near.dist, lower(name) NULLS LAST, lower(email)
+			  LIMIT $${params.length}`,
+			params
+		);
+		return rows.map((r) => ({ ...mapMember(r), matched: [] }));
+	};
+
 	// Nothing to loosen unless there were several words to require at once: one
 	// word AND'd and OR'd is the same query, and an empty result for it is the
-	// honest answer.
-	const pass = async (fuzzy: boolean) => {
-		const members = await run('AND', fuzzy);
+	// honest answer. A place match is a match: the looser passes run only when
+	// the words and the place both found nobody.
+	const pass = async (fuzzy: boolean, first?: SearchHit[]) => {
+		const members = first ?? (await run('AND', fuzzy));
 		if (members.length || terms.length < 2) return { members, relaxed: false };
 		const any = await run('OR', fuzzy);
 		return { members: any, relaxed: any.length > 0 };
 	};
 
-	const exact = await pass(false);
+	const words = await run('AND', false);
+	const near = await nearby();
+	if (near.length) {
+		const seen = new Set(words.map((m) => m.id));
+		const members = [...words, ...near.filter((m) => !seen.has(m.id))].slice(0, RESULT_CAP);
+		return { members, relaxed: false, fuzzy: false };
+	}
+	const exact = await pass(false, words);
 	if (exact.members.length || !terms.length || (!columns.length && !handle)) {
 		return { ...exact, fuzzy: false };
 	}

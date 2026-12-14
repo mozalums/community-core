@@ -25,6 +25,11 @@ mock.module('$lib/server/postgres', {
 	}
 });
 
+// The place half of a search has its own Postgres tests
+// (src/lib/server/geo/nearby-search.pg.test.ts); here it names no place, so
+// the calls counted are the text search's alone.
+mock.module('$lib/server/geo/places', { namedExports: { placesForQuery: async () => [] } });
+
 mock.module('$lib/server/avatars', {
 	namedExports: {
 		emailMd5: (e: string) => `md5:${e}`,

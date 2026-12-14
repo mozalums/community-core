@@ -4,13 +4,15 @@ import { requireGroupAdmin } from '$lib/server/route-guards';
 import { log } from '$lib/server/log';
 import { query, withTransaction } from '$lib/server/postgres';
 import { auditIn, actorOf } from '$lib/server/audit';
-import { findPlace, placeLabel, placesForQuery } from '$lib/server/geo/places';
+import { MAX_QUERY_PLACES, placeLabel, placesForQuery } from '$lib/server/geo/places';
 import {
 	nearbyColumns,
 	nearbyFormValues,
 	nearbyPreviewLine,
 	parseNearby,
-	readNearbyForm
+	readNearbyForm,
+	readPreviewedForm,
+	type NearbyFormValues
 } from '$lib/nearby';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -19,31 +21,49 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 	return { values: nearbyFormValues(group) };
 };
 
-type PreviewPlace = { id: number; label: string; population: number };
-
-// The place the preview city names: the one the picker chose, or without
-// JavaScript the place a search for the typed text would center on first.
-async function previewPlace(form: FormData): Promise<PreviewPlace | null> {
-	const picked = String(form.get('city:place') ?? '').trim();
-	const db = { query };
-	if (/^\d{1,9}$/.test(picked)) {
-		const p = await findPlace(db, Number(picked));
-		if (p) return { id: p.id, label: placeLabel(p), population: p.population };
+// The answer to a preview: the posted values echoed into the form, one line
+// per place the city resolves to as search resolves it, and the same values
+// as the previewed ones a Save must match. A refused value previews nothing,
+// so the button stays Preview.
+async function preview(form: FormData, values: NearbyFormValues) {
+	const city = String(form.get('city') ?? '').trim();
+	const parsed = parseNearby(values);
+	if (parsed.problem) {
+		return fail(400, { error: parsed.problem.message, field: parsed.problem.field, values, city });
 	}
-	const text = String(form.get('city') ?? '').trim();
-	const [p] = text ? await placesForQuery(db, text) : [];
-	return p ? { id: p.id, label: placeLabel(p), population: p.population } : null;
+	const places = city ? await placesForQuery({ query }, city) : [];
+	const lines = places
+		.slice(0, MAX_QUERY_PLACES)
+		.map((p) =>
+			nearbyPreviewLine({ label: placeLabel(p), population: p.population }, parsed.settings)
+		);
+	return { previewed: values, values, city, lines };
+}
+
+// Save commits only the settings the last preview showed: the posted values
+// must parse to the same eight the hidden previewed fields hold.
+function matchesPreview(values: NearbyFormValues, form: FormData): boolean {
+	const shown = readPreviewedForm(form);
+	if (!shown) return false;
+	const a = parseNearby(values);
+	const b = parseNearby(shown);
+	if (!a.settings || !b.settings) return false;
+	return JSON.stringify(nearbyColumns(a.settings)) === JSON.stringify(nearbyColumns(b.settings));
 }
 
 export const actions: Actions = {
+	preview: async ({ request, params, locals }) => {
+		await requireGroupAdmin(params, locals);
+		const form = await request.formData();
+		return preview(form, readNearbyForm(form));
+	},
+
 	save: async ({ request, params, locals }) => {
 		const group = await requireGroupAdmin(params, locals);
-		const values = readNearbyForm(await request.formData());
-		const parsed = parseNearby(values);
-		if (parsed.problem) {
-			return fail(400, { error: parsed.problem.message, field: parsed.problem.field, values });
-		}
-		const next = parsed.settings;
+		const form = await request.formData();
+		const values = readNearbyForm(form);
+		if (!matchesPreview(values, form)) return preview(form, values);
+		const next = parseNearby(values).settings!;
 
 		try {
 			const changed = await withTransaction(async (client) => {
@@ -70,22 +90,5 @@ export const actions: Actions = {
 		}
 
 		return { saved: true, values: nearbyFormValues(next) };
-	},
-
-	// Computes the preview line from the posted values and saves nothing. The
-	// form posts here without JavaScript; with it, the page asks only for the
-	// chosen place's population and computes the line itself as values change.
-	preview: async ({ request, params, locals }) => {
-		await requireGroupAdmin(params, locals);
-		const form = await request.formData();
-		const values = readNearbyForm(form);
-		const city = String(form.get('city') ?? '').trim();
-		const place = await previewPlace(form);
-		const parsed = parseNearby(values);
-		const echo = { previewed: true, values, city, place };
-		if (parsed.problem) {
-			return fail(400, { ...echo, error: parsed.problem.message, field: parsed.problem.field });
-		}
-		return { ...echo, line: place ? nearbyPreviewLine(place, parsed.settings) : null };
 	}
 };

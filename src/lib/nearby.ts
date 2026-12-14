@@ -1,7 +1,7 @@
 // A group's nearby-search radius settings, the rule that turns them into a
-// radius for one place, and the admin form's reading of them. Shared by the
-// server (search, the settings action) and the browser (the live preview), so
-// the preview an admin sees is the radius search applies.
+// radius for one place, and the admin form's reading of them. Search and the
+// settings page's preview share it, so the preview an admin sees is the radius
+// search applies.
 
 export type NearbySettings = {
 	nearbyEnabled: boolean;
@@ -115,6 +115,28 @@ export function readNearbyForm(form: { get(name: string): unknown }): NearbyForm
 	} as NearbyFormValues;
 	for (const [k, f] of Object.entries(NEARBY_FIELDS)) out[k as NearbyNumberField] = text(f.name);
 	return out;
+}
+
+// The hidden fields a preview emits hold the eight values it showed under
+// these names, so Save can tell whether the form still holds them.
+export const PREVIEWED_PREFIX = 'previewed_';
+const FORM_NAMES = ['enabled', 'mode', ...Object.values(NEARBY_FIELDS).map((f) => f.name)];
+
+export function previewedFields(v: NearbyFormValues): [string, string][] {
+	return [
+		['enabled', v.enabled ? 'on' : 'off'],
+		['mode', v.scaled ? 'scaled' : 'single'],
+		...(Object.entries(NEARBY_FIELDS) as [NearbyNumberField, { name: string }][]).map(
+			([k, f]): [string, string] => [f.name, v[k]]
+		)
+	].map(([n, value]) => [PREVIEWED_PREFIX + n, value]);
+}
+
+// The previewed values, or null when any of the eight hidden fields is absent.
+export function readPreviewedForm(form: { get(name: string): unknown }): NearbyFormValues | null {
+	const get = (name: string) => form.get(PREVIEWED_PREFIX + name);
+	if (FORM_NAMES.some((n) => get(n) === null || get(n) === undefined)) return null;
+	return readNearbyForm({ get });
 }
 
 export type NearbyProblem = { field: string; message: string };

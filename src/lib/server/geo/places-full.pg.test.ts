@@ -72,3 +72,18 @@ test(
 		}
 	}
 );
+
+// The vendored file as geo:snapshot regenerated it, aliases taken from
+// alternateNamesV2's labeled rows. Before that, 7,803 aliases were three
+// capital letters, nearly all airport codes; what is left are abbreviations
+// GeoNames labels as such. Reads only the file, so it runs with no database.
+test('F8 R2: the vendored snapshot carries no code as an alias', () => {
+	const full = parseSnapshot(readFileSync(GEO_SNAPSHOT_FILE));
+	const alts = new Map(full.places.map((p) => [p.id, p.alternates]));
+	const has = (id: number, a: string) => alts.get(id)?.includes(a);
+	assert.ok(!has(5391959, 'SFO') && !has(5368361, 'LAX') && !has(5391811, 'SAN'));
+	assert.ok(!has(2332459, 'LOS'));
+	assert.ok(has(5128581, 'NYC') && has(5391959, 'SF') && has(5368361, 'LA'));
+	const threeCaps = full.places.flatMap((p) => p.alternates.filter((a) => /^[A-Z]{3}$/.test(a)));
+	assert.ok(threeCaps.length < 500, `${threeCaps.length} three-capital aliases`);
+});

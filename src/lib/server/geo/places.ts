@@ -295,19 +295,17 @@ export const MAX_QUERY_PLACES = 5;
 
 export type QueryPlace = Place & { lat: number; lon: number };
 
-// The places a whole search query names: every place one of whose names
-// folds to the query, or when none does, the few whose names are
+// The places a whole search query names: every place one of whose names or
+// aliases folds to the query, or when none does, the few whose names are
 // trigram-close to it, closest first.
 //
-// The directory searches as the member types, so a query that only begins a
-// name ("san", "new y") has to name nothing, or results would widen around
-// some other place mid-word. Similarity alone does not ensure that ("new y"
-// scores 0.5 against "new york"), nor does equality: "san" is a town in Mali
-// and San Diego's airport code. So a query that begins any place name is
-// never read as a typo, and an exact match stands only when the query does
-// not also begin the own name of a place at least as big as any it equals:
-// "san" begins Santiago and "chi" Chicago itself, while "nyc" begins nothing
-// as big as New York City.
+// An exact match always stands, whatever its population or length: "san" is
+// the towns named San, "bath" every Bath. What keeps a code from widening a
+// search is the alias data, which holds no code (CODE_LABELS in snapshot.ts),
+// not a rule here. The directory searches as the member types, so a query
+// that only begins a name ("san fr", "new y") must not read as a typo of it:
+// similarity alone would let it ("new y" scores 0.5 against "new york"), so a
+// query that begins any longer name has no fuzzy reading.
 export async function placesForQuery(client: Client, q: string): Promise<QueryPlace[]> {
 	const text = q.normalize('NFKC').trim().replace(/\s+/gu, ' ');
 	if (!text) return [];
@@ -315,23 +313,6 @@ export async function placesForQuery(client: Client, q: string): Promise<QueryPl
 	const f = folded?.f;
 	if (!f) return [];
 	const cols = `${PLACE_COLUMNS}, p.lat, p.lon`;
-	// Whether the query begins a longer name: any name at all, or with
-	// `atLeast`, the own name of a place at least that big (an alternate as
-	// long as "San Francisco de Quito" says little about what is being typed).
-	const begunBy = async (atLeast?: number) =>
-		(
-			await rowsOf(
-				client,
-				`SELECT 1 FROM geo_place_name n JOIN geo_place p ON p.id = n.place_id
-				  WHERE n.name_folded LIKE $1 AND n.name_folded <> $2
-				    AND ($3::int IS NULL OR (
-				          p.population >= $3
-				          AND n.name_folded IN (${foldSql('p.name')}, ${foldSql('p.ascii_name')})))
-				  LIMIT 1`,
-				[likePrefix(f), f, atLeast ?? null]
-			)
-		).length > 0;
-
 	const exact = await rowsOf<QueryPlace>(
 		client,
 		`SELECT ${cols} FROM geo_place p
@@ -339,10 +320,13 @@ export async function placesForQuery(client: Client, q: string): Promise<QueryPl
 		  ORDER BY p.population DESC, p.id`,
 		[f]
 	);
-	if (exact.length) {
-		return (await begunBy(exact[0].population)) ? [] : exact;
-	}
-	if (await begunBy()) return [];
+	if (exact.length) return exact;
+	const begun = await rowsOf(
+		client,
+		`SELECT 1 FROM geo_place_name WHERE name_folded LIKE $1 LIMIT 1`,
+		[likePrefix(f)]
+	);
+	if (begun.length) return [];
 	return rowsOf<QueryPlace>(
 		client,
 		`SELECT ${cols}

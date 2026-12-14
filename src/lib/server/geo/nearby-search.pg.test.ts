@@ -227,17 +227,45 @@ test('F8 invariant: a directory tile gains no field from a place match', opts, a
 	}
 });
 
-// The vendored gazetteer the migration loaded, outside the fixture: there
-// "san" is a town in Mali and San Diego's airport code, and "new y" scores
-// 0.5 against "new york", so neither equality nor similarity alone keeps a
-// word in progress from naming a place.
-test('F8 R2: on the full gazetteer, a word still being typed names no place', opts, async () => {
+// The vendored gazetteer the migration loaded, outside the fixture. An exact
+// name or alias always resolves ("san" is the towns named San); what keeps a
+// code from resolving is that no alias is one, so SFO, LAX, SAN and LOS name
+// no airport's city.
+test('F8 R2: on the full gazetteer, names and abbreviations resolve and codes and partial words do not', opts, async () => {
 	const { placesForQuery } = await import('./places');
 	const ids = async (q: string) => (await placesForQuery(pool!, q)).map((p) => p.id);
-	for (const q of ['san', 'San Fran', 'new y', 'chi', 'sea'])
+	const LA = 5368361;
+	const SAN_DIEGO = 5391811;
+	const LAGOS = 2332459;
+	for (const q of ['san fr', 'San Fran', 'new y'])
 		assert.deepEqual(await ids(q), [], `"${q}" named a place`);
+	const named = async (f: string) =>
+		(
+			await pool!.query<{ id: number }>(
+				`SELECT DISTINCT place_id AS id FROM geo_place_name WHERE name_folded = $1 ORDER BY place_id`,
+				[f]
+			)
+		).rows.map((r) => r.id);
+	const san = (await ids('san')).sort((a, b) => a - b);
+	assert.ok(san.length > 0, '"san" names the places called San');
+	assert.deepEqual(san, await named('san'));
+	assert.ok(!san.includes(SAN_DIEGO), '"san" resolved through a code');
+	assert.ok(!(await ids('SFO')).includes(P.SF), '"SFO" resolved to San Francisco');
+	assert.ok(!(await ids('LAX')).includes(LA), '"LAX" resolved to Los Angeles');
+	const los = await ids('los');
+	assert.ok(!los.includes(LAGOS) && !los.includes(P.SF), `"los" resolved through a code: ${los}`);
+	assert.deepEqual(await ids('SF'), [P.SF]);
+	assert.equal((await ids('NYC'))[0], P.NYC);
+	assert.ok((await ids('LA')).includes(LA));
 	assert.equal((await ids('San Francisco'))[0], P.SF);
 	assert.equal((await ids('san francuisco'))[0], P.SF);
-	assert.equal((await ids('NYC'))[0], P.NYC);
 	assert.ok((await ids('Springfield')).length >= 22);
+});
+
+test('F8 review R2: every exact name resolves, including Bath', opts, async () => {
+  const { placesForQuery } = await import('./places');
+  const exact = await pool!.query<{id:number}>(`SELECT DISTINCT place_id AS id FROM geo_place_name WHERE name_folded='bath' ORDER BY place_id`);
+  assert.ok(exact.rows.some(p => p.id === 2656173));
+  const actual = (await placesForQuery(pool!, 'Bath')).map(p => p.id).sort((a,b) => a-b);
+  assert.deepEqual(actual, exact.rows.map(p => p.id));
 });

@@ -402,3 +402,15 @@ test(
 		assert.equal((await audits()).length, 0, 'a preview audited');
 	}
 );
+
+test('F8 R3 invariant: a location save changes no column outside the eight nearby settings', opts, async () => {
+  await pool!.query(`UPDATE "group" SET updated_at = '2000-01-01T00:00:00Z' WHERE id = $1`, [groupId]);
+  const untouched = async () => {
+    const { rows } = await pool!.query(`SELECT to_jsonb(g) - $2::text[] AS rest FROM "group" g WHERE id = $1`, [groupId, Object.keys(DEFAULTS)]);
+    return rows[0].rest;
+  };
+  const before = await untouched();
+  const result = await actions.save(event(ADMIN, { ...FORM, km: '25' })) as { saved: boolean };
+  assert.equal(result.saved, true);
+  assert.deepEqual(await untouched(), before);
+});

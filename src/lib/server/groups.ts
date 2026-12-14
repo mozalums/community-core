@@ -133,9 +133,9 @@ export async function updateShowcaseSettings(
 		: null;
 }
 
-// Writes the eight nearby columns and nothing else, returning the values it
-// replaced, read under the row lock updateShowcaseSettings takes for the same
-// reason. updated_at moves only when a value did.
+// Writes the eight nearby columns and nothing else, updated_at included,
+// returning the values it replaced, read under the row lock
+// updateShowcaseSettings takes for the same reason.
 export async function updateNearbySettings(
 	db: Pick<pg.PoolClient, 'query'>,
 	groupId: string,
@@ -145,14 +145,7 @@ export async function updateNearbySettings(
 		`UPDATE "group" g
 		    SET nearby_enabled = $2, nearby_scaled = $3, nearby_km = $4,
 		        nearby_tier1_pop = $5, nearby_tier1_km = $6,
-		        nearby_tier2_pop = $7, nearby_tier2_km = $8, nearby_tier3_km = $9,
-		        updated_at = CASE
-		          WHEN (old.nearby_enabled, old.nearby_scaled, old.nearby_km,
-		                old.nearby_tier1_pop, old.nearby_tier1_km,
-		                old.nearby_tier2_pop, old.nearby_tier2_km, old.nearby_tier3_km)
-		               IS DISTINCT FROM ($2::boolean, $3::boolean, $4::integer, $5::integer,
-		                                 $6::integer, $7::integer, $8::integer, $9::integer)
-		          THEN now() ELSE g.updated_at END
+		        nearby_tier2_pop = $7, nearby_tier2_km = $8, nearby_tier3_km = $9
 		   FROM (SELECT ${NEARBY_COLUMNS} FROM "group" WHERE id = $1 FOR UPDATE) old
 		  WHERE g.id = $1
 		RETURNING ${NEARBY_COLUMNS.replace(/nearby_/g, 'old.nearby_')}`,

@@ -23,17 +23,29 @@
 		form && 'place' in form ? ((form.place as Place | null) ?? null) : null;
 	let v = $state(sourceValues());
 	let place = $state<Place | null>(sourcePlace());
+	// Counts population requests, so only the answer to the latest one, for
+	// the city still picked, sets the preview.
+	let asked = 0;
 	// The first run only notes what the state was built from; any later one
-	// means the server answered, and its values replace the form's.
+	// means the server answered, and its values replace the form's. A new
+	// action response also replaces the picker (remounted below, keyed on the
+	// response) and with it the preview's place, and drops any population
+	// answer still in flight: the line only ever describes the city the
+	// picker holds, so the two change together or not at all.
 	let primed = false;
+	let answered: unknown;
 	$effect(() => {
-		void form;
+		const f = form;
 		void data.values;
 		untrack(() => {
 			if (primed) {
 				v = sourceValues();
-				if (form && 'place' in form) place = sourcePlace();
+				if (f !== answered) {
+					asked++;
+					place = sourcePlace();
+				}
 			}
+			answered = f;
 			primed = true;
 		});
 	});
@@ -52,7 +64,6 @@
 
 	let formEl = $state<HTMLFormElement | null>(null);
 	let saving = $state(false);
-	let asked = 0;
 
 	// A pick asks the preview action for the place's population once; the
 	// radius is then computed here from whatever the form holds.
@@ -232,16 +243,18 @@
 			</label>
 			<div class="flex items-start gap-2">
 				<div class="w-72">
-					<PlacePicker
-						id="preview-city"
-						name="city"
-						label="City"
-						value={city}
-						place={pickerPlace}
-						endpoint={`/group/${data.group.slug}/places`}
-						{onpick}
-						class="w-full rounded-md border-gray-300 bg-white text-sm text-black shadow-sm focus:border-accent focus:ring-accent dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
-					/>
+					{#key form}
+						<PlacePicker
+							id="preview-city"
+							name="city"
+							label="City"
+							value={city}
+							place={pickerPlace}
+							endpoint={`/group/${data.group.slug}/places`}
+							{onpick}
+							class="w-full rounded-md border-gray-300 bg-white text-sm text-black shadow-sm focus:border-accent focus:ring-accent dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
+						/>
+					{/key}
 				</div>
 				<button
 					type="submit"

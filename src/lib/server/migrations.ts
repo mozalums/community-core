@@ -1333,6 +1333,16 @@ export const MIGRATIONS: Migration[] = [
 				nearby_tier1_km <= nearby_tier2_km AND nearby_tier2_km <= nearby_tier3_km
 			);
 		`
+	},
+	{
+		// The snapshot whose aliases come from GeoNames' labeled alternateNames
+		// table with codes left out. The one migration 29 loaded took them from
+		// cities500's unlabeled column, so "SFO" named San Francisco and "SAN"
+		// San Diego, and a city search widened around an airport code.
+		version: 31,
+		name: 'geo_places_named_aliases',
+		sql: '',
+		run: loadGeoSnapshot
 	}
 ];
 

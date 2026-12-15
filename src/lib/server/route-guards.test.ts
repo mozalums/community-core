@@ -54,8 +54,8 @@ const MEMBER = {
 // (updateLandingMd), no group_admin row added or removed (grantGroupAdmin,
 // revokeGroupAdmin).
 const writes = {
-	approveRequest: mock.fn(async () => ({ email: 'outsider@example.com', memberId: 'm-1' })),
-	denyRequest: mock.fn(async () => ({ email: 'outsider@example.com' })),
+	approveAndNotify: mock.fn(async () => ({ email: 'outsider@example.com', memberId: 'm-1' })),
+	denyAndRevoke: mock.fn(async () => ({ email: 'outsider@example.com' })),
 	updateLandingMd: mock.fn(async () => {}),
 	updateShowcaseSettings: mock.fn(async () => ({
 		showcaseEnabled: true,
@@ -125,7 +125,12 @@ const writes = {
 	removeAccess: mock.fn(async () => 'done'),
 	setMode: mock.fn(async () => 'done'),
 	blockGithub: mock.fn(async () => 'done'),
-	unblockGithub: mock.fn(async () => 'done')
+	unblockGithub: mock.fn(async () => 'done'),
+	createApiToken: mock.fn(async () => ({
+		token: { id: '00000000-0000-4000-8000-0000000000bb', name: 'bot' },
+		plaintext: 'cc_00000000-0000-4000-8000-0000000000bb_' + 'A'.repeat(43)
+	})),
+	revokeApiToken: mock.fn(async () => ({ id: '00000000-0000-4000-8000-0000000000bb', name: 'bot' }))
 };
 
 // Flipped per test: the only difference between the reject and the allow case.
@@ -211,8 +216,18 @@ mock.module('$lib/server/repo-access-requests', {
 mock.module('$lib/server/requests', {
 	namedExports: {
 		listRequests: async () => [],
-		approveRequest: writes.approveRequest,
-		denyRequest: writes.denyRequest
+		approveAndNotify: writes.approveAndNotify,
+		denyAndRevoke: writes.denyAndRevoke
+	}
+});
+// Minting and revoking a token each create or end a credential.
+mock.module('$lib/server/api-tokens', {
+	namedExports: {
+		API_TOKEN_NAME_MAX: 100,
+		isApiTokenLevel: (v: unknown) => v === 'read' || v === 'read-write',
+		listApiTokens: async () => [],
+		createApiToken: writes.createApiToken,
+		revokeApiToken: writes.revokeApiToken
 	}
 });
 mock.module('$lib/server/email', {
@@ -308,6 +323,8 @@ function form(): FormData {
 	body.set('mode', 'automatic');
 	body.set('requestId', '00000000-0000-4000-8000-0000000000ff');
 	body.set('githubUserId', '4242');
+	body.set('name', 'bot');
+	body.set('level', 'read-write');
 	for (const [k, v] of Object.entries({
 		km: '50',
 		tier1_pop: '50000',
@@ -367,7 +384,9 @@ for (const name of [
 	'group/[slug]/admin/requests ?/approve',
 	'group/[slug]/admin/requests ?/deny',
 	'group/[slug]/admin/import ?/preview',
-	'group/[slug]/admin/import ?/apply'
+	'group/[slug]/admin/import ?/apply',
+	'group/[slug]/admin/api-tokens ?/create',
+	'group/[slug]/admin/api-tokens ?/revoke'
 ]) {
 	assert.ok(
 		handlers.some((h) => h.name === name),
@@ -665,8 +684,8 @@ const actionTargets = handlers
 		};
 	});
 assert.ok(
-	loadTargets.length === 8 && actionTargets.length === handlers.length - 3,
-	`expected 8 admin pages and every admin action, got ${loadTargets.length} and ${actionTargets.length}`
+	loadTargets.length === 9 && actionTargets.length === handlers.length - 3,
+	`expected 9 admin pages and every admin action, got ${loadTargets.length} and ${actionTargets.length}`
 );
 
 for (const { name, target } of loadTargets) {

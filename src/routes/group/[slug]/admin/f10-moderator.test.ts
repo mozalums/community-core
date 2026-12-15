@@ -393,6 +393,7 @@ test('F10 R4: a moderator is shown only Requests in the admin nav', () => {
 		'/group/moz/admin/landing',
 		'/group/moz/admin/location',
 		'/group/moz/admin/access',
+		'/group/moz/admin/api-tokens',
 		'/group/moz/admin/audit'
 	]);
 });

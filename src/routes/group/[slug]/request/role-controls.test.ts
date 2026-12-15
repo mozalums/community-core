@@ -73,9 +73,11 @@ mock.module('$lib/server/email', {
 		sendMembershipRequestNotice: async (n: { rows: { label: string; value: string }[] }) => {
 			notices.push(n.rows);
 			return true;
-		}
+		},
+		sendMembershipApprovedEmail: async () => {}
 	}
 });
+mock.module('$lib/server/session-store', { namedExports: { deleteUserSessions: async () => 0 } });
 mock.module('$lib/server/rate-limit', {
 	namedExports: {
 		rateLimitKey: (bucket: string, id: string) => `${bucket}:${id}`,

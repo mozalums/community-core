@@ -65,9 +65,8 @@ async function seed(c: pg.PoolClient): Promise<string> {
 	return groupId;
 }
 
-test('migration 32 is the newest, and names group_admin_role', () => {
+test('migration 32 names group_admin_role', () => {
 	assert.equal(m32?.name, 'group_admin_role');
-	assert.equal(Math.max(...MIGRATIONS.map((m) => m.version)), 32);
 });
 
 test('pg: every grant that existed before migration 32 reads as admin after it', opts, async () => {

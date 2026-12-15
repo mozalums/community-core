@@ -1,8 +1,6 @@
 import { fail } from '@sveltejs/kit';
 import { requireGroupModerator } from '$lib/server/route-guards';
-import { listRequests, approveRequest, denyRequest } from '$lib/server/requests';
-import { deleteUserSessions } from '$lib/server/session-store';
-import { sendMembershipApprovedEmail } from '$lib/server/email';
+import { listRequests, approveAndNotify, denyAndRevoke } from '$lib/server/requests';
 import { actorOf } from '$lib/server/audit';
 import { log } from '$lib/server/log';
 import type { Actions, PageServerLoad } from './$types';
@@ -44,24 +42,12 @@ export const actions: Actions = {
 		if (!d) return fail(400, { error: 'Missing request id.' });
 		let approved;
 		try {
-			approved = await approveRequest(group, d.id, actorOf(locals.user));
+			approved = await approveAndNotify(group, d.id, actorOf(locals.user), `${url.origin}/login`);
 		} catch (e) {
 			log.error('requests.approve-failed', { groupId: group.id, error: e as Error });
 			return fail(500, { error: `Could not approve — ${(e as Error).message}` });
 		}
 		if (!approved) return fail(409, { error: NOT_PENDING });
-		log.info('requests.approved', { groupId: group.id, requestId: d.id });
-		// Outside the transaction and never fatal: mail cannot be rolled back, and
-		// the person is a member whether or not the notice arrives.
-		try {
-			await sendMembershipApprovedEmail({
-				to: approved.email,
-				groupName: group.name,
-				signInUrl: `${url.origin}/login`
-			});
-		} catch (e) {
-			log.error('requests.approved-email-failed', { groupId: group.id, error: e as Error });
-		}
 		return { message: `Approved ${d.shown || approved.email}.` };
 	},
 
@@ -73,21 +59,12 @@ export const actions: Actions = {
 		const reason = String(form.get('reason') ?? '').trim() || null;
 		let denied;
 		try {
-			denied = await denyRequest(group, d.id, actorOf(locals.user), reason);
+			denied = await denyAndRevoke(group, d.id, actorOf(locals.user), reason);
 		} catch (e) {
 			log.error('requests.deny-failed', { groupId: group.id, error: e as Error });
 			return fail(500, { error: `Could not deny — ${(e as Error).message}` });
 		}
 		if (!denied) return fail(409, { error: NOT_PENDING });
-		// Outside the transaction and never fatal: a rollback could not restore a
-		// revoked session, and the denial stands whether or not Redis answers.
-		let revoked = 0;
-		try {
-			revoked = await deleteUserSessions(`email:${denied.email.trim().toLowerCase()}`);
-		} catch (e) {
-			log.error('requests.deny-revoke-failed', { groupId: group.id, error: e as Error });
-		}
-		log.info('requests.denied', { groupId: group.id, requestId: d.id, sessionsRevoked: revoked });
 		return { message: `Denied ${d.shown || denied.email}.` };
 	}
 };

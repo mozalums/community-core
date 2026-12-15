@@ -1368,6 +1368,31 @@ export const MIGRATIONS: Migration[] = [
 				ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'admin'
 					CONSTRAINT group_admin_role_check CHECK (role IN ('admin', 'moderator'));
 		`
+	},
+	{
+		// Per-group bearer tokens for /api/v1. Only the SHA-256 of the secret is
+		// kept, so a database read hands out nothing a request can present.
+		// Scopes are a set rather than a level: a finer scope is a new array
+		// value, not a column or enum change. A revoked row stays for the audit
+		// trail's sake and the API refuses it.
+		version: 33,
+		name: 'api_token',
+		sql: /* sql */ `
+			CREATE TABLE IF NOT EXISTS api_token (
+				id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+				group_id     uuid NOT NULL REFERENCES "group"(id) ON DELETE CASCADE,
+				name         text NOT NULL,
+				secret_hash  bytea NOT NULL UNIQUE,
+				scopes       text[] NOT NULL
+				             CONSTRAINT api_token_scopes_check
+				             CHECK (scopes <@ ARRAY['read', 'write']::text[] AND cardinality(scopes) > 0),
+				created_by   text,
+				created_at   timestamptz NOT NULL DEFAULT now(),
+				last_used_at timestamptz,
+				revoked_at   timestamptz
+			);
+			CREATE INDEX IF NOT EXISTS api_token_group_idx ON api_token (group_id, created_at);
+		`
 	}
 ];
 

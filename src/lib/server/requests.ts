@@ -23,6 +23,9 @@ import { createMemberIn, type Patch } from '$lib/server/member-write';
 import { requestRepoSync } from '$lib/server/repo-access';
 import { profileHref } from '$lib/server/profile-url';
 import { linkHref, storedLinks, type LinkEntry } from '$lib/links';
+import { sendMembershipApprovedEmail } from '$lib/server/email';
+import { deleteUserSessions } from '$lib/server/session-store';
+import { log } from '$lib/server/log';
 import type { Group } from '$lib/server/groups';
 
 export { AFFILIATIONS, OTHER_AFFILIATION_KEY };
@@ -184,10 +187,14 @@ export type Approved = { email: string; memberId: string | null };
 // An address that is already an active member keeps its profile: the upsert
 // only rewrites a member row that is not active, so approving a stale request
 // cannot overwrite someone's edits with what they typed on the form.
+//
+// `meta` joins every audit row the approval writes; the API puts the token's
+// name there, since its actor subject names the token only by id.
 export async function approveRequest(
 	group: Group,
 	id: string,
-	actor: Actor
+	actor: Actor,
+	meta: Record<string, unknown> = {}
 ): Promise<Approved | null> {
 	const approved = await withTransaction(async (client) => {
 		const { rows } = await client.query<{ email: string; data: Record<string, unknown> }>(
@@ -206,7 +213,7 @@ export async function approveRequest(
 			email,
 			values: requestPatch(req.data ?? {}),
 			actor,
-			meta: { requestId: id }
+			meta: { ...meta, requestId: id }
 		});
 
 		await client.query(
@@ -223,7 +230,7 @@ export async function approveRequest(
 			groupSlug: group.slug,
 			targetEmail: email,
 			targetId: id,
-			meta: { memberId, alreadyMember: memberId === null }
+			meta: { ...meta, memberId, alreadyMember: memberId === null }
 		});
 		return { email, memberId };
 	});
@@ -251,7 +258,8 @@ export async function denyRequest(
 	group: Group,
 	id: string,
 	actor: Actor,
-	reason: string | null
+	reason: string | null,
+	meta: Record<string, unknown> = {}
 ): Promise<{ email: string } | null> {
 	return withTransaction(async (client) => {
 		const { rows } = await client.query<{ email: string }>(
@@ -272,8 +280,63 @@ export async function denyRequest(
 			groupSlug: group.slug,
 			targetEmail: req.email,
 			targetId: id,
-			meta: reason ? { reason } : {}
+			meta: reason ? { ...meta, reason } : meta
 		});
 		return { email: req.email };
 	});
+}
+
+// The decisions as Admin > Requests and the API both make them: the
+// transaction above, then what follows it. Both side effects run after the
+// commit and neither is fatal. Mail cannot be rolled back, and the person is a
+// member whether or not the notice arrives; a rollback could not restore a
+// revoked session either, and the denial stands whether or not Redis answers.
+// A thrown decision is the caller's to report; null is a request that was not
+// pending in this group.
+export async function approveAndNotify(
+	group: Group,
+	id: string,
+	actor: Actor,
+	signInUrl: string,
+	meta: Record<string, unknown> = {}
+): Promise<Approved | null> {
+	const approved = await approveRequest(group, id, actor, meta);
+	if (!approved) return null;
+	log.info('requests.approved', { groupId: group.id, requestId: id });
+	try {
+		await sendMembershipApprovedEmail({ to: approved.email, groupName: group.name, signInUrl });
+	} catch (e) {
+		log.error('requests.approved-email-failed', { groupId: group.id, error: e as Error });
+	}
+	return approved;
+}
+
+export async function denyAndRevoke(
+	group: Group,
+	id: string,
+	actor: Actor,
+	reason: string | null,
+	meta: Record<string, unknown> = {}
+): Promise<{ email: string } | null> {
+	const denied = await denyRequest(group, id, actor, reason, meta);
+	if (!denied) return null;
+	let revoked = 0;
+	try {
+		revoked = await deleteUserSessions(`email:${denied.email.trim().toLowerCase()}`);
+	} catch (e) {
+		log.error('requests.deny-revoke-failed', { groupId: group.id, error: e as Error });
+	}
+	log.info('requests.denied', { groupId: group.id, requestId: id, sessionsRevoked: revoked });
+	return denied;
+}
+
+// Whether `id` names a request in this group at all, so the API can tell an
+// unknown id (404) from one already decided (409). The form actions do not ask:
+// they only ever post an id they rendered.
+export async function requestExists(group: Group, id: string): Promise<boolean> {
+	const { rows } = await query('SELECT 1 FROM access_request WHERE id = $1 AND group_id = $2', [
+		id,
+		group.id
+	]);
+	return rows.length > 0;
 }

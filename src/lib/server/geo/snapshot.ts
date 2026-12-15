@@ -7,7 +7,7 @@
 //   id  name  ascii_name  alternates  country_code  country_name  admin1_name  lat  lon  population
 //
 // `alternates` is a comma-joined list of the place's Latin-script alternate
-// names. GeoNames never puts a tab or newline in a name, and the alternate
+// names, from GeoNames' labeled alternateNames table with codes left out. GeoNames never puts a tab or newline in a name, and the alternate
 // filter admits no comma, so no field needs escaping.
 
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -30,12 +30,48 @@ export type Snapshot = { date: string; places: SnapshotPlace[] };
 const HEADER = /^# geonames (\d{4}-\d{2}-\d{2})$/;
 const LATIN = /^[A-Za-z .'-]+$/;
 
+// The labels GeoNames' alternateNames table gives a row that is a code rather
+// than a name. "SFO" and "SAN" are rows labeled iata, and a member typing
+// "san" means no airport, so none of these ever becomes an alias.
+export const CODE_LABELS: ReadonlySet<string> = new Set([
+	'iata',
+	'icao',
+	'faac',
+	'unlc',
+	'post',
+	'link',
+	'wkdt'
+]);
+
+const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]+)?$/;
+
+// Whether an alternateNames row with this `isolanguage` is a name a member
+// might type: unlabeled, a language's name for the place, or an abbreviation
+// ("NYC" and "SF" are labeled abbr). The other pseudo-languages (phon, piny,
+// fr_1793 and the codes above) are not.
+export function isNameLabel(isolanguage: string): boolean {
+	if (CODE_LABELS.has(isolanguage)) return false;
+	return isolanguage === '' || isolanguage === 'abbr' || LANGUAGE.test(isolanguage);
+}
+
+// One row of alternateNamesV2.txt as the place it names and the name, or null
+// when the row is a code. Columns: 0 alternateNameId, 1 geonameid,
+// 2 isolanguage, 3 alternate name.
+export function alternateFromGeonames(cols: readonly string[]): { id: number; name: string } | null {
+	if (cols.length < 4 || !isNameLabel(cols[2])) return null;
+	return { id: Number(cols[1]), name: cols[3] };
+}
+
 // The alternate names a member might type in place of the name: Latin script
 // only (the picker searches what a Latin keyboard produces), and neither of the
-// two names already stored. "NYC" and "SF" are why this exists.
-export function latinAlternates(raw: string, name: string, asciiName: string): string[] {
+// two names already stored.
+export function latinAlternates(
+	names: Iterable<string>,
+	name: string,
+	asciiName: string
+): string[] {
 	const out = new Set<string>();
-	for (const a of raw.split(',')) {
+	for (const a of names) {
 		const t = a.trim();
 		if (t && LATIN.test(t) && t !== name && t !== asciiName) out.add(t);
 	}
@@ -44,20 +80,23 @@ export function latinAlternates(raw: string, name: string, asciiName: string): s
 
 // One row of cities500.txt (the 19-column GeoNames `geoname` table) as a
 // snapshot place, with codes resolved to names. Columns: 0 id, 1 name,
-// 2 asciiname, 3 alternatenames, 4 lat, 5 lon, 8 country code, 10 admin1
-// code, 14 population.
+// 2 asciiname, 4 lat, 5 lon, 8 country code, 10 admin1 code, 14 population.
+// The row's own alternatenames column (3) is not read: it mixes airport and
+// other codes in with names and carries no label telling them apart, so the
+// aliases come from alternateNamesV2 through `alternates`, keyed by place id.
 export function placeFromGeonames(
 	cols: readonly string[],
 	countries: ReadonlyMap<string, string>,
-	admin1: ReadonlyMap<string, string>
+	admin1: ReadonlyMap<string, string>,
+	alternates: ReadonlyMap<number, readonly string[]>
 ): SnapshotPlace {
-	const [id, name, ascii, alts, lat, lon] = cols;
+	const [id, name, ascii, , lat, lon] = cols;
 	const cc = cols[8];
 	return {
 		id: Number(id),
 		name,
 		asciiName: ascii,
-		alternates: latinAlternates(alts, name, ascii),
+		alternates: latinAlternates(alternates.get(Number(id)) ?? [], name, ascii),
 		countryCode: cc,
 		countryName: countries.get(cc) ?? '',
 		admin1Name: admin1.get(`${cc}.${cols[10]}`) ?? '',

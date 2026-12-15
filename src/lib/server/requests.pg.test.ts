@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import pg from 'pg';
+import { NEARBY_DEFAULTS } from '$lib/nearby';
 
 // The SQL half of requests.test.ts, against a real Postgres: the fake there
 // models the partial unique index and the row lock, this proves Postgres
@@ -49,6 +50,7 @@ const GROUP = {
 	showcaseEnabled: true,
 	showcaseMax: null,
 	showcaseRandom: false,
+	...NEARBY_DEFAULTS,
 	status: 'active'
 };
 const EMAIL = 'nomi@example.org';

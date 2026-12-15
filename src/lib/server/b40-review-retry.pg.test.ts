@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import pg from 'pg';
+import { NEARBY_DEFAULTS } from '$lib/nearby';
 
 const url = process.env.AUDIT_TEST_DATABASE_URL;
 const opts = { skip: url ? false : 'AUDIT_TEST_DATABASE_URL unset' };
@@ -35,8 +36,8 @@ mock.module('$lib/server/postgres', { namedExports: {
   }
 } });
 const tag = randomBytes(4).toString('hex');
-const A = { id: '', slug: `b40-retry-a-${tag}`, name: 'A', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false };
-const B = { id: '', slug: `b40-retry-b-${tag}`, name: 'B', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false };
+const A = { id: '', slug: `b40-retry-a-${tag}`, name: 'A', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false, ...NEARBY_DEFAULTS };
+const B = { id: '', slug: `b40-retry-b-${tag}`, name: 'B', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false, ...NEARBY_DEFAULTS };
 const email = `b40-retry-${tag}@example.org`;
 const owner = { id: email, email, subject: `email:${email}`, name: 'Owner', image: '' };
 const sid = 'session-used-by-both-groups';

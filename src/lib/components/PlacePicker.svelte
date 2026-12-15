@@ -23,7 +23,8 @@
 		place = null,
 		endpoint,
 		required = false,
-		class: cls = ''
+		class: cls = '',
+		onpick
 	}: {
 		id: string;
 		name: string;
@@ -36,6 +37,8 @@
 		endpoint: string;
 		required?: boolean;
 		class?: string;
+		/** Called with the place picked, and with null once typing drops a pick. */
+		onpick?: (p: Place | null) => void;
 	} = $props();
 
 	const DEBOUNCE_MS = 200;
@@ -110,6 +113,7 @@
 
 	function oninput(e: Event & { currentTarget: HTMLInputElement }) {
 		text = e.currentTarget.value;
+		if (chosen !== null) onpick?.(null);
 		chosen = null;
 		retire();
 		const q = text.trim();
@@ -120,6 +124,7 @@
 		chosen = p.id;
 		text = p.label;
 		retire();
+		onpick?.(p);
 	}
 
 	const close = retire;

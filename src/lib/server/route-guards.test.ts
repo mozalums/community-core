@@ -55,6 +55,7 @@ const writes = {
 	denyRequest: mock.fn(async () => ({ email: 'outsider@example.com' })),
 	updateLandingMd: mock.fn(async () => {}),
 	updateShowcaseSettings: mock.fn(async () => null),
+	updateNearbySettings: mock.fn(async () => null),
 	grantGroupAdmin: mock.fn(async () => true),
 	revokeGroupAdmin: mock.fn(async () => ({ subject: 'email:outsider@example.com', email: null })),
 	deleteUserSessions: mock.fn(async () => 0),
@@ -89,6 +90,7 @@ mock.module('$lib/server/groups', {
 		resolveGroupAdmin: async () => admin,
 		updateLandingMd: writes.updateLandingMd,
 		updateShowcaseSettings: writes.updateShowcaseSettings,
+		updateNearbySettings: writes.updateNearbySettings,
 		listGroupAdmins: async () => [],
 		grantGroupAdmin: writes.grantGroupAdmin,
 		revokeGroupAdmin: writes.revokeGroupAdmin,
@@ -225,6 +227,16 @@ function post(user: typeof OUTSIDER | null) {
 	body.set('mode', 'automatic');
 	body.set('requestId', '00000000-0000-4000-8000-0000000000ff');
 	body.set('githubUserId', '4242');
+	for (const [k, v] of Object.entries({
+		km: '50',
+		tier1_pop: '50000',
+		tier1_km: '15',
+		tier2_pop: '500000',
+		tier2_km: '30',
+		tier3_km: '60',
+		city: 'Springfield'
+	}))
+		body.set(k, v);
 	const url = new URL(`http://localhost/group/${GROUP.slug}/admin`);
 	return {
 		params: { slug: GROUP.slug, id: MEMBER.id },
@@ -245,6 +257,9 @@ const HIDDEN = /^group\/\[slug\]\/admin\/repo-access \?\/(approve|deny|remove|mo
 const is404 = (e: unknown) => (e as { status?: number }).status === 404;
 
 type Handler = (event: ReturnType<typeof post>) => Promise<unknown>;
+
+// Actions that compute an answer and write nothing, for an admin as for anyone.
+const READ_ONLY = new Set(['group/[slug]/admin/location ?/preview']);
 
 const handlers: { name: string; run: Handler }[] = [];
 
@@ -308,11 +323,17 @@ for (const { name, run } of handlers) {
 	});
 
 	// Without this the suite would still pass if the guard refused everyone, and
-	// a guard that refuses admins is not a guard, it is an outage.
+	// a guard that refuses admins is not a guard, it is an outage. An action
+	// that only reads proves the same by reaching the database.
 	test(`${name} still writes for a group admin`, async () => {
 		admin = true;
 		resetWrites();
 		await run(post({ ...OUTSIDER, subject: 'email:admin@example.com' }));
+		if (READ_ONLY.has(name)) {
+			assert.ok(reads.query.mock.callCount() > 0, 'the allowed read never reached the database');
+			assert.equal(writeCount(), 0, 'a read-only action wrote');
+			return;
+		}
 		assert.ok(writeCount() > 0, 'the allowed path performed no write — the test proves nothing');
 	});
 }

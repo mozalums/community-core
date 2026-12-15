@@ -1293,6 +1293,68 @@ export const MIGRATIONS: Migration[] = [
 			await client.query(GEO_TABLES_SQL);
 			return loadGeoSnapshot(client);
 		}
+	},
+	{
+		// Member search widens a place name to the members around it. The
+		// index is on the expression the search's earth_box test reads, so the
+		// box finds its candidate places without scanning every one. The radius
+		// settings are per group; nearbyRadiusKm (src/lib/nearby.ts) reads them
+		// and the constraints here are the ones its form refuses.
+		version: 30,
+		name: 'nearby_search',
+		sql: /* sql */ `
+			CREATE EXTENSION IF NOT EXISTS cube;
+			CREATE EXTENSION IF NOT EXISTS earthdistance;
+			CREATE INDEX IF NOT EXISTS geo_place_earth_idx ON geo_place USING gist (ll_to_earth(lat, lon));
+
+			ALTER TABLE "group"
+				ADD COLUMN IF NOT EXISTS nearby_enabled   boolean NOT NULL DEFAULT true,
+				ADD COLUMN IF NOT EXISTS nearby_scaled    boolean NOT NULL DEFAULT false,
+				ADD COLUMN IF NOT EXISTS nearby_km        integer NOT NULL DEFAULT 50,
+				ADD COLUMN IF NOT EXISTS nearby_tier1_pop integer NOT NULL DEFAULT 50000,
+				ADD COLUMN IF NOT EXISTS nearby_tier1_km  integer NOT NULL DEFAULT 15,
+				ADD COLUMN IF NOT EXISTS nearby_tier2_pop integer NOT NULL DEFAULT 500000,
+				ADD COLUMN IF NOT EXISTS nearby_tier2_km  integer NOT NULL DEFAULT 30,
+				ADD COLUMN IF NOT EXISTS nearby_tier3_km  integer NOT NULL DEFAULT 60;
+
+			ALTER TABLE "group" DROP CONSTRAINT IF EXISTS group_nearby_km_range;
+			ALTER TABLE "group" ADD CONSTRAINT group_nearby_km_range CHECK (
+				nearby_km BETWEEN 1 AND 200
+				AND nearby_tier1_km BETWEEN 1 AND 200
+				AND nearby_tier2_km BETWEEN 1 AND 200
+				AND nearby_tier3_km BETWEEN 1 AND 200
+			);
+			ALTER TABLE "group" DROP CONSTRAINT IF EXISTS group_nearby_pop_order;
+			ALTER TABLE "group" ADD CONSTRAINT group_nearby_pop_order CHECK (
+				0 < nearby_tier1_pop AND nearby_tier1_pop < nearby_tier2_pop
+			);
+			ALTER TABLE "group" DROP CONSTRAINT IF EXISTS group_nearby_km_order;
+			ALTER TABLE "group" ADD CONSTRAINT group_nearby_km_order CHECK (
+				nearby_tier1_km <= nearby_tier2_km AND nearby_tier2_km <= nearby_tier3_km
+			);
+		`
+	},
+	{
+		// The snapshot whose aliases come from GeoNames' labeled alternateNames
+		// table with codes left out. The one migration 29 loaded took them from
+		// cities500's unlabeled column, so "SFO" named San Francisco and "SAN"
+		// San Diego, and a city search widened around an airport code.
+		//
+		// migrate() applies every pending migration in one transaction, and
+		// loaded_at defaults to now(), which is fixed for that transaction. A
+		// snapshot stamped with this transaction's now() was loaded by
+		// migration 29 from this same file moments ago, so a fresh database
+		// loads the gazetteer once instead of twice.
+		version: 31,
+		name: 'geo_places_named_aliases',
+		sql: '',
+		run: async (client) => {
+			const { rows } = await client.query<{ current: boolean }>(
+				`SELECT loaded_at = now() AS current FROM geo_snapshot`
+			);
+			if (rows[0]?.current) return 'geo: snapshot loaded earlier in this migration run';
+			return loadGeoSnapshot(client);
+		}
 	}
 ];
 

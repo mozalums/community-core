@@ -5,6 +5,8 @@ import { bindSubject } from '$lib/server/member-write';
 import { ownsMemberRow } from '$lib/server/member-write-core';
 import { emailMd5, ensureAvatarRows } from '$lib/server/avatars';
 import { isUuid } from '$lib/group-nav';
+import { NEARBY_COLUMNS, nearbyFromRow, nearbyRadiusKm, type NearbyRow } from '$lib/nearby';
+import { placesForQuery } from '$lib/server/geo/places';
 import {
 	CHECKED_SQL_VALUES,
 	DEFAULT_FIELD_SCHEMA,
@@ -465,7 +467,10 @@ export async function searchMembers(
 	const field = (keyParam: string) => `member.data->>${keyParam}`;
 	const isTrue = (b: string) => `coalesce((${b}), FALSE)`;
 
-	const run = async (join: 'AND' | 'OR', fuzzy: boolean): Promise<SearchHit[]> => {
+	// The members any pass may return: the group's active members, narrowed by
+	// the field filters and the city. The word passes and the place search
+	// both start here, so neither can loosen a filter.
+	const scope = () => {
 		const where: string[] = [`group_id = $1`, `status = 'active'`];
 		const params: unknown[] = [groupId];
 		const param = (v: unknown) => {
@@ -493,18 +498,19 @@ export async function searchMembers(
 				searchesCity ? `${fold('city')} ILIKE ${likeOf(param(city))} ESCAPE '\\'` : 'FALSE'
 			);
 		}
+		return { where, params, param };
+	};
 
-		// With no free text there's no relevance score. It can't be `0` (a bare
-		// integer in ORDER BY is read as an ordinal column position → error) nor a
-		// bare `NULL` (rejected as a non-integer constant); a typed NULL sorts all
-		// rows equal so the name/email tiebreak orders them.
-		let rankExpr = `NULL::float`;
-		let order: string[] = [];
-		let matchedExpr = `'[]'::jsonb`;
-		const and: string[] = [];
+	// Everything the query requires of a member it returns, whichever path
+	// returns it: the scope, one tenure-span clause per year, and each word's
+	// negation. The word passes and the place search differ only in their
+	// reasons to include, so none of them can admit a member the query
+	// excludes, and each applies these in SQL before its own LIMIT.
+	const restricted = () => {
+		const { where, params, param } = scope();
 
 		// One tenure-span clause per year, always AND'd — a year is a filter in
-		// both passes, never something the fallback loosens. A bound that is
+		// every pass, never something the fallback loosens. A bound that is
 		// missing, empty or not four digits is open on its side (no end year
 		// means still around), but at least one bound must be a valid year. The
 		// CASE keeps the cast away from non-year text, which an OR does not
@@ -516,7 +522,7 @@ export async function searchMembers(
 			const valid = (v: string) => `coalesce((${v}) ~ '^[0-9]{4}$', false)`;
 			for (const y of years) {
 				const yr = param(Number(y));
-				and.push(
+				where.push(
 					`(
 					  (${valid(start)} OR ${valid(end)})
 					  AND CASE WHEN ${valid(start)} THEN (${start})::int <= ${yr} ELSE TRUE END
@@ -525,67 +531,114 @@ export async function searchMembers(
 				);
 			}
 		}
+		if (!terms.length) return { where, params, param, from: 'member', text: undefined };
 
-		let from = 'member';
-		if (terms.length) {
-			const visibleKeys = param(visible);
-			// Whether a value is words follows the type its field declares. A
-			// checkbox stores a marker ("on", "TRUE") that would match every
-			// member who ticked it, so its label carries it instead; any other
-			// field's text is words, even when it spells a marker.
-			const checkboxKeys = param(
-				visible.filter((k) => DEFAULT_FIELD_SCHEMA.find((f) => f.key === k)?.type === 'checkbox')
-			);
-			// Every value is read inline, never through member_search_values or
-			// member_value_text: those are SQL functions Postgres cannot inline
-			// (they aggregate), each call costs milliseconds, and calling them
-			// per value per member made a search take seconds.
-			const linksKeys = param(
-				visible.filter((k) => DEFAULT_FIELD_SCHEMA.find((f) => f.key === k)?.type === 'links')
-			);
-			const lexicalText = (k: string, v: string) => `CASE WHEN ${k} = ANY(${checkboxKeys}::text[])
-			    THEN CASE WHEN lower(btrim(coalesce(${v} #>> '{}', ''))) IN ${MARKER_SQL}
-			              THEN '' ELSE coalesce(${v} #>> '{}', '') END
-			    WHEN ${k} = ANY(${linksKeys}::text[])
-			    THEN translate(jsonb_path_query_array(${v}, '$[*].handle')::text, '[]",', '    ')
-			    ELSE coalesce(${v} #>> '{}', '') END`;
+		const visibleKeys = param(visible);
+		// Whether a value is words follows the type its field declares. A
+		// checkbox stores a marker ("on", "TRUE") that would match every
+		// member who ticked it, so its label carries it instead; any other
+		// field's text is words, even when it spells a marker.
+		const checkboxKeys = param(
+			visible.filter((k) => DEFAULT_FIELD_SCHEMA.find((f) => f.key === k)?.type === 'checkbox')
+		);
+		// Every value is read inline, never through member_search_values or
+		// member_value_text: those are SQL functions Postgres cannot inline
+		// (they aggregate), each call costs milliseconds, and calling them
+		// per value per member made a search take seconds.
+		const linksKeys = param(
+			visible.filter((k) => DEFAULT_FIELD_SCHEMA.find((f) => f.key === k)?.type === 'links')
+		);
+		const lexicalText = (k: string, v: string) => `CASE WHEN ${k} = ANY(${checkboxKeys}::text[])
+		    THEN CASE WHEN lower(btrim(coalesce(${v} #>> '{}', ''))) IN ${MARKER_SQL}
+		              THEN '' ELSE coalesce(${v} #>> '{}', '') END
+		    WHEN ${k} = ANY(${linksKeys}::text[])
+		    THEN translate(jsonb_path_query_array(${v}, '$[*].handle')::text, '[]",', '    ')
+		    ELSE coalesce(${v} #>> '{}', '') END`;
+		// Bound on first use: a parameter no clause reads has no type Postgres
+		// can infer, and the place search reads these only for a negated word.
+		let boxParams: { keys: string; labels: string } | undefined;
+		const boxRefs = () =>
+			(boxParams ??= {
+				keys: param(boxes.map((f) => f.key)),
+				labels: param(boxes.map((f) => f.label))
+			});
+		const checked = (k: string) => `lower(btrim(coalesce(${field(k)}, ''))) IN ${CHECKED_SQL}`;
+		const checkedBox = (cond: string) => `EXISTS (
+			     SELECT 1 FROM unnest(${boxRefs().keys}::text[], ${boxRefs().labels}::text[]) AS b(k, label)
+			      WHERE ${checked('b.k')} AND ${cond}
+			   )`;
+
+		// The stored search_tsv indexes every value in data, whatever its key,
+		// so whole-word matching and ranking read this one instead: the same
+		// expression over the allowlisted keys alone. The ILIKE clauses already
+		// scan every row, so giving up the GIN index costs no plan it had.
+		// OFFSET 0 keeps the planner from pulling the subquery up and
+		// recomputing visible_tsv at each of its references.
+		const from = `member CROSS JOIN LATERAL (
+		    SELECT to_tsvector('simple', ${fold(`
+		        ${columns.map((c) => `coalesce(${c}, '') || ' ' || `).join('')}
+		        (SELECT coalesce(string_agg(${lexicalText('e.k', 'e.v')}, ' '), '')
+		           FROM jsonb_each(member.data) AS e(k, v)
+		          WHERE e.k = ANY(${visibleKeys}::text[])
+		        )`)}) AS visible_tsv
+		    OFFSET 0
+		  ) AS vis`;
+
+		const words = terms.map((t) => {
+			const p = param(t);
+			const tsq = `websearch_to_tsquery('simple', search_unaccent(${p}))`;
+			// A word typed as "-x" parses to a negation, which every field lacking
+			// x satisfies. It stays a filter on the whole member over visible_tsv,
+			// AND'd in every pass like a year, so neither the relaxed pass nor the
+			// place search turns it into a reason to include. No field matched it:
+			// it names none and lifts no rank tier. querytree() reads 'T' for a
+			// negation-only query.
+			const negated = `querytree(${tsq}) = 'T'`;
+			// A checked box holds its label's words, so negating a label excludes
+			// everyone who ticked it. The label is read as for a positive word,
+			// a substring gate then the whole word, with the "-" left off the gate.
+			const negatedBox = t.startsWith('-')
+				? checkedBox(`${fold('b.label')} ILIKE ${likeOf(param(t.replace(/^-+/, '')))} ESCAPE '\\'
+				      AND NOT to_tsvector('simple', ${fold('b.label')}) @@ ${tsq}`)
+				: 'FALSE';
+			where.push(`(NOT ${negated} OR (visible_tsv @@ ${tsq} AND NOT ${negatedBox}))`);
+			return { p, tsq, negated };
+		});
+		return {
+			where,
+			params,
+			param,
+			from,
+			text: { visibleKeys, lexicalText, boxRefs, checked, checkedBox, words }
+		};
+	};
+
+	const run = async (join: 'AND' | 'OR', fuzzy: boolean): Promise<SearchHit[]> => {
+		const { where, params, param, from, text } = restricted();
+
+		// With no free text there's no relevance score. It can't be `0` (a bare
+		// integer in ORDER BY is read as an ordinal column position → error) nor a
+		// bare `NULL` (rejected as a non-integer constant); a typed NULL sorts all
+		// rows equal so the name/email tiebreak orders them.
+		let rankExpr = `NULL::float`;
+		let order: string[] = [];
+		let matchedExpr = `'[]'::jsonb`;
+		const and: string[] = [];
+
+		if (text) {
+			const { visibleKeys, lexicalText, boxRefs, checked, checkedBox } = text;
 			const labels = param(visibleLabels);
-			const boxKeys = param(boxes.map((f) => f.key));
-			const boxLabels = param(boxes.map((f) => f.label));
 			const handleKey = fuzzy && handle ? param(handle.key) : null;
 			const nameKeys = param(promotedKeys('name').filter((k) => isMembersVisibleKey(k)));
 			const colLabel = Object.fromEntries(columns.map((c) => [c, param(columnLabel(c))]));
-			// The stored search_tsv indexes every value in data, whatever its key,
-			// so whole-word matching and ranking read this one instead: the same
-			// expression over the allowlisted keys alone. The ILIKE clauses already
-			// scan every row, so giving up the GIN index costs no plan it had.
-			// OFFSET 0 keeps the planner from pulling the subquery up and
-			// recomputing visible_tsv at each of its references.
-			from = `member CROSS JOIN LATERAL (
-			    SELECT to_tsvector('simple', ${fold(`
-			        ${columns.map((c) => `coalesce(${c}, '') || ' ' || `).join('')}
-			        (SELECT coalesce(string_agg(${lexicalText('e.k', 'e.v')}, ' '), '')
-			           FROM jsonb_each(member.data) AS e(k, v)
-			          WHERE e.k = ANY(${visibleKeys}::text[])
-			        )`)}) AS visible_tsv
-			    OFFSET 0
-			  ) AS vis`;
 
 			// Every way one word can match a member, per visible field: whole
 			// word, substring, and in the typo pass trigram. The WHERE block, the
 			// labels a tile shows and the rank tiers are all built from these, so a
 			// member is never let in by a reason that names no field or ranks in a
 			// tier its fields don't support. `p` holds one word, never the phrase.
-			const words = terms.map((t) => {
-				const p = param(t);
+			const words = text.words.map(({ p, tsq, negated }) => {
 				const sub = likeOf(p);
-				const tsq = `websearch_to_tsquery('simple', search_unaccent(${p}))`;
-				// A word typed as "-x" parses to a negation, which every field lacking
-				// x satisfies. It stays a filter on the whole member over visible_tsv,
-				// AND'd in both passes like a year, so the relaxed pass never turns
-				// it into a reason to include. No field matched it: it names none and
-				// lifts no rank tier. querytree() reads 'T' for a negation-only query.
-				const negated = `querytree(${tsq}) = 'T'`;
 				// A whole-word match is member-wide, as the word was typed: one
 				// token can parse to several lexemes ("astronomy,cars" reads as
 				// astronomy <-> cars), and those may sit in different fields. A
@@ -596,7 +649,6 @@ export async function searchMembers(
 					`(visible_tsv @@ ${tsq} AND tsvector_to_array(to_tsvector('simple', ${fold(text)})) && ${lexemes})`;
 				const unlessNegated = (x: string) => `(NOT ${negated} AND ${x})`;
 				const substr = (text: string) => `${fold(text)} ILIKE ${sub} ESCAPE '\\'`;
-				const checked = (k: string) => `lower(btrim(coalesce(${field(k)}, ''))) IN ${CHECKED_SQL}`;
 				const any = (xs: string[]) => (xs.length ? `(${xs.join(' OR ')})` : 'FALSE');
 
 				// A data value is read the way visible_tsv reads it, so admission,
@@ -618,19 +670,6 @@ export async function searchMembers(
 				const keys = (cond: string) => `EXISTS (
 					     SELECT 1 FROM unnest(${visibleKeys}::text[]) AS l(k) WHERE ${cond}
 					   )`;
-				const checkedBox = (cond: string) => `EXISTS (
-					     SELECT 1 FROM unnest(${boxKeys}::text[], ${boxLabels}::text[]) AS b(k, label)
-					      WHERE ${checked('b.k')} AND ${cond}
-					   )`;
-
-				// A checked box holds its label's words, so negating a label excludes
-				// everyone who ticked it. The label is read as for a positive word,
-				// a substring gate then the whole word, with the "-" left off the gate.
-				const negatedBox = t.startsWith('-')
-					? checkedBox(`${fold('b.label')} ILIKE ${likeOf(param(t.replace(/^-+/, '')))} ESCAPE '\\'
-					      AND NOT to_tsvector('simple', ${fold('b.label')}) @@ ${tsq}`)
-					: 'FALSE';
-				const filter = `(NOT ${negated} OR (visible_tsv @@ ${tsq} AND NOT ${negatedBox}))`;
 
 				const wholeWord = unlessNegated(
 					any([...columns.map(colWhole), keys(keyWhole), checkedBox(boxWhole)])
@@ -659,7 +698,7 @@ export async function searchMembers(
 					   )
 					|| ARRAY(
 					     SELECT b.label
-					       FROM unnest(${boxKeys}::text[], ${boxLabels}::text[]) WITH ORDINALITY AS b(k, label, n)
+					       FROM unnest(${boxRefs().keys}::text[], ${boxRefs().labels}::text[]) WITH ORDINALITY AS b(k, label, n)
 					      WHERE ${checked('b.k')} AND ${boxSub}
 					      ORDER BY b.n
 					   ) END`;
@@ -673,7 +712,7 @@ export async function searchMembers(
 						keys(`l.k = ANY(${nameKeys}::text[]) AND ${keyWhole}`)
 					])
 				);
-				return { block, matched, nameWord, wholeWord, substring, negated, filter };
+				return { block, matched, nameWord, wholeWord, substring, negated };
 			});
 			// A negated word stands aside from the join: true under AND, and under
 			// OR only when every word is negated, which leaves the filters to decide.
@@ -682,7 +721,6 @@ export async function searchMembers(
 					? `(${words.map((w) => `(${w.block} OR ${w.negated})`).join(' AND ')})`
 					: `(${[...words.map((w) => w.block), `(${words.map((w) => w.negated).join(' AND ')})`].join(' OR ')})`
 			);
-			and.push(...words.map((w) => w.filter));
 			// An ARRAY constructor, not jsonb_build_array: a function takes at most
 			// 100 arguments, and a query may carry more words than that.
 			matchedExpr = `to_jsonb(ARRAY[${words.map((w) => `to_jsonb(${w.matched})`).join(', ')}]::jsonb[])`;
@@ -709,17 +747,71 @@ export async function searchMembers(
 		return rows.map((r) => ({ ...mapMember(r), matched: groupMatches(r.matched, typedTerms) }));
 	};
 
+	// Members at or around the places the whole query names, the same-place
+	// ones first, then the rest nearest first. Each place is searched with its
+	// own radius, so a name several places share searches around each of them.
+	// The place link derives from the city, so a skin that keeps the city
+	// private never gets this search: it would answer where a member lives.
+	const nearby = async (): Promise<SearchHit[]> => {
+		if (!searchesCity || !terms.length) return [];
+		const places = await placesForQuery({ query }, opts.q ?? '');
+		if (!places.length) return [];
+		const { rows: settingRows } = await query<NearbyRow>(
+			`SELECT ${NEARBY_COLUMNS} FROM "group" WHERE id = $1`,
+			[groupId]
+		);
+		if (!settingRows[0]) return [];
+		const s = nearbyFromRow(settingRows[0]);
+		const { where, params, param, from } = restricted();
+		const ids = param(places.map((p) => p.id));
+		const metres = param(places.map((p) => nearbyRadiusKm(s, p.population) * 1000));
+		const widen = param(s.nearbyEnabled);
+		params.push(RESULT_CAP);
+		const { rows } = await query<MemberRow>(
+			`WITH centre AS (
+			   SELECT c.id, ll_to_earth(c.lat, c.lon) AS e, r.m
+			     FROM unnest(${ids}::int[], ${metres}::float8[]) AS r(id, m)
+			     JOIN geo_place c ON c.id = r.id
+			 ), near AS (
+			   SELECT near_id, bool_or(same) AS same, min(dist) AS dist
+			     FROM (SELECT c.id AS near_id, TRUE AS same, 0::float8 AS dist FROM centre c
+			           UNION ALL
+			           SELECT p.id, FALSE, earth_distance(c.e, ll_to_earth(p.lat, p.lon))
+			             FROM centre c
+			             JOIN geo_place p ON earth_box(c.e, c.m) @> ll_to_earth(p.lat, p.lon)
+			            WHERE ${widen}::boolean
+			              AND earth_distance(c.e, ll_to_earth(p.lat, p.lon)) <= c.m) x
+			    GROUP BY near_id
+			 )
+			 SELECT ${SELECT_COLS}
+			   FROM ${from} JOIN near ON near.near_id = member.place_id
+			  WHERE ${where.join(' AND ')}
+			  ORDER BY near.same DESC, near.dist, lower(name) NULLS LAST, lower(email)
+			  LIMIT $${params.length}`,
+			params
+		);
+		return rows.map((r) => ({ ...mapMember(r), matched: [] }));
+	};
+
 	// Nothing to loosen unless there were several words to require at once: one
 	// word AND'd and OR'd is the same query, and an empty result for it is the
-	// honest answer.
-	const pass = async (fuzzy: boolean) => {
-		const members = await run('AND', fuzzy);
+	// honest answer. A place match is a match: the looser passes run only when
+	// the words and the place both found nobody.
+	const pass = async (fuzzy: boolean, first?: SearchHit[]) => {
+		const members = first ?? (await run('AND', fuzzy));
 		if (members.length || terms.length < 2) return { members, relaxed: false };
 		const any = await run('OR', fuzzy);
 		return { members: any, relaxed: any.length > 0 };
 	};
 
-	const exact = await pass(false);
+	const words = await run('AND', false);
+	const near = await nearby();
+	if (near.length) {
+		const seen = new Set(words.map((m) => m.id));
+		const members = [...words, ...near.filter((m) => !seen.has(m.id))].slice(0, RESULT_CAP);
+		return { members, relaxed: false, fuzzy: false };
+	}
+	const exact = await pass(false, words);
 	if (exact.members.length || !terms.length || (!columns.length && !handle)) {
 		return { ...exact, fuzzy: false };
 	}

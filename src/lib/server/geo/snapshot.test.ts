@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fixtureSnapshot } from './geo-fixture';
-import { formatSnapshot, latinAlternates, parseSnapshot, placeFromGeonames } from './snapshot';
+import {
+	alternateFromGeonames,
+	formatSnapshot,
+	latinAlternates,
+	parseSnapshot,
+	placeFromGeonames
+} from './snapshot';
 
 // The snapshot format, on the fixture (real GeoNames rows written the way
 // geo:snapshot writes them). No database: these run in every `pnpm test`.
@@ -49,7 +55,7 @@ await test('F7 R1: a GeoNames row trims to the snapshot fields and survives the 
 		0: '5391959',
 		1: 'San Francisco',
 		2: 'San Francisco',
-		3: 'SF,San Francisco,サンフランシスコ,Frisco,SF',
+		3: 'SFO,SF,San Francisco',
 		4: '37.77493',
 		5: '-122.41942',
 		8: 'US',
@@ -59,11 +65,44 @@ await test('F7 R1: a GeoNames row trims to the snapshot fields and survives the 
 	const place = placeFromGeonames(
 		cols,
 		new Map([['US', 'United States']]),
-		new Map([['US.CA', 'California']])
+		new Map([['US.CA', 'California']]),
+		new Map([[5391959, ['SF', 'San Francisco', 'サンフランシスコ', 'Frisco', 'SF']]])
 	);
 	assert.deepEqual(place.alternates, ['SF', 'Frisco']);
 	assert.equal(place.admin1Name, 'California');
 	const again = parseSnapshot(formatSnapshot({ date: '2026-12-10', places: [place] }));
 	assert.deepEqual(again, { date: '2026-12-10', places: [place] });
-	assert.deepEqual(latinAlternates('Paris,PAR,Parí,Lutetia', 'Paris', 'Paris'), ['PAR', 'Lutetia']);
+	assert.deepEqual(latinAlternates(['Paris', 'Parí', 'Lutetia'], 'Paris', 'Paris'), ['Lutetia']);
+});
+
+// GeoNames' own labels for these names, from alternatenames/US.zip
+// (2026-12-13): an alias is a name or an abbreviation, never a code.
+await test('F8 R2: an alias comes from a name or abbreviation row, never a code row', () => {
+	const rows = [
+		['1', '5128581', 'abbr', 'NYC'],
+		['2', '5128581', 'iata', 'NYC'],
+		['3', '5368361', 'en', 'LA', '', '1', '1'],
+		['4', '5368361', 'iata', 'LAX'],
+		['5', '5391811', 'iata', 'SAN'],
+		['6', '5391959', 'abbr', 'SF'],
+		['7', '5391959', 'iata', 'SFO'],
+		['8', '5391959', '', 'Frisco'],
+		['9', '5391959', 'zh-CN', 'Jiujinshan'],
+		...['icao', 'faac', 'unlc', 'post', 'link', 'wkdt', 'phon', 'piny', 'fr_1793'].map((l, i) => [
+			String(10 + i),
+			'5391959',
+			l,
+			'KSFO'
+		])
+	];
+	assert.deepEqual(
+		rows.map(alternateFromGeonames).filter(Boolean),
+		[
+			{ id: 5128581, name: 'NYC' },
+			{ id: 5368361, name: 'LA' },
+			{ id: 5391959, name: 'SF' },
+			{ id: 5391959, name: 'Frisco' },
+			{ id: 5391959, name: 'Jiujinshan' }
+		]
+	);
 });

@@ -1,4 +1,4 @@
-// Test support: the place tables loaded from places.fixture.tsv (39 real
+// Test support: the place tables loaded from places.fixture.tsv (47 real
 // GeoNames rows, among them every place the tests name) inside a transaction
 // that is always rolled back. The fixture loads once per file; each test runs
 // in a savepoint rolled back after it.

@@ -123,10 +123,11 @@ test('F7 R4: "par" offers Paris, France before Paris, Texas, at most ten', opts,
 		assert.ok(ids.includes(PARIS_FR) && ids.includes(PARIS_TX), JSON.stringify(rows));
 		assert.ok(ids.indexOf(PARIS_FR) < ids.indexOf(PARIS_TX));
 		assert.equal(rows.find((r) => r.id === PARIS_FR)!.label, 'Paris, Île-de-France, France');
-		// Exact names first, Paris by its alternate "PAR", then every prefix match.
+		// Exact names first, then every prefix match. "PAR" is Paris's airport
+		// code, never an alias, so the town named Par is the one exact match.
 		assert.deepEqual(labels(rows).slice(0, 2), [
-			'Paris, Île-de-France, France',
-			'Par, England, United Kingdom'
+			'Par, England, United Kingdom',
+			'Paris, Île-de-France, France'
 		]);
 	})
 );

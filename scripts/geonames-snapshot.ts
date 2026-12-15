@@ -6,9 +6,11 @@
 // review. After a refresh, ship the file with a new migration that calls
 // loadGeoSnapshot (docs/operations.md).
 import { writeFileSync } from 'node:fs';
-import { inflateRawSync } from 'node:zlib';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
+import { createInflateRaw } from 'node:zlib';
 import { GEO_SNAPSHOT_FILE } from '../src/lib/server/geo/places';
-import { formatSnapshot, placeFromGeonames } from '../src/lib/server/geo/snapshot';
+import { alternateFromGeonames, formatSnapshot, placeFromGeonames } from '../src/lib/server/geo/snapshot';
 
 const DUMP = 'https://download.geonames.org/export/dump/';
 const LIMIT = 8 * 1024 * 1024;
@@ -19,10 +21,11 @@ async function download(file: string): Promise<Buffer> {
 	return Buffer.from(await res.arrayBuffer());
 }
 
-// The one member of a zip archive, found through the central directory. The
+// The one member of a zip archive, found through the central directory, as a
+// stream: alternateNamesV2.txt is larger than the longest string V8 holds. The
 // GeoNames archives are plain deflate with no zip64 records, which is all this
 // reads; anything else is refused rather than misread.
-function unzipEntry(zip: Buffer, name: string): Buffer {
+function unzipEntry(zip: Buffer, name: string): Readable {
 	const eocd = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
 	if (eocd < 0) throw new Error('not a zip archive');
 	const entries = zip.readUInt16LE(eocd + 10);
@@ -41,8 +44,8 @@ function unzipEntry(zip: Buffer, name: string): Buffer {
 		if (size === 0xffffffff || local === 0xffffffff) throw new Error('zip64 archives are not read');
 		const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
 		const data = zip.subarray(start, start + size);
-		if (method === 0) return data;
-		if (method === 8) return inflateRawSync(data);
+		if (method === 0) return Readable.from([data]);
+		if (method === 8) return Readable.from([data]).pipe(createInflateRaw());
 		throw new Error(`${name}: zip method ${method} is not read`);
 	}
 	throw new Error(`${name} is not in the archive`);
@@ -54,18 +57,31 @@ const rows = (text: string) =>
 		.filter((l) => l && !l.startsWith('#'))
 		.map((l) => l.split('\t'));
 
+// Each line of a stream that is not blank or a comment, split on tabs.
+async function* lines(stream: Readable): AsyncGenerator<string[]> {
+	for await (const l of createInterface({ input: stream, crlfDelay: Infinity })) {
+		if (l && !l.startsWith('#')) yield l.split('\t');
+	}
+}
+
 async function main() {
 	const date = new Date().toISOString().slice(0, 10);
-	const [zip, admin1Text, countryText] = await Promise.all([
+	const [zip, namesZip, admin1Text, countryText] = await Promise.all([
 		download('cities500.zip'),
+		download('alternateNamesV2.zip'),
 		download('admin1CodesASCII.txt'),
 		download('countryInfo.txt')
 	]);
 	const countries = new Map(rows(countryText.toString('utf8')).map((c) => [c[0], c[4]]));
 	const admin1 = new Map(rows(admin1Text.toString('utf8')).map((c) => [c[0], c[1]]));
-	const places = rows(unzipEntry(zip, 'cities500.txt').toString('utf8')).map((c) =>
-		placeFromGeonames(c, countries, admin1)
-	);
+	const cities: string[][] = [];
+	for await (const c of lines(unzipEntry(zip, 'cities500.txt'))) cities.push(c);
+	const alternates = new Map<number, string[]>(cities.map((c) => [Number(c[0]), []]));
+	for await (const c of lines(unzipEntry(namesZip, 'alternateNamesV2.txt'))) {
+		const alt = alternateFromGeonames(c);
+		if (alt) alternates.get(alt.id)?.push(alt.name);
+	}
+	const places = cities.map((c) => placeFromGeonames(c, countries, admin1, alternates));
 	// Rows sharing a country and region sit together, so gzip finds their
 	// repeated names inside its window: the file is several MB smaller for it.
 	places.sort(

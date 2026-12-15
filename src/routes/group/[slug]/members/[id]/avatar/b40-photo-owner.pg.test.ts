@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import pg from 'pg';
 import sharp from 'sharp';
+import { NEARBY_DEFAULTS } from '$lib/nearby';
 
 // A photo is keyed by address, so one person has one photo in every group they
 // belong to. These drive the avatar route and the member removal against a real
@@ -46,8 +47,8 @@ mock.module('$lib/server/postgres', {
 });
 
 const tag = randomBytes(4).toString('hex');
-const A = { id: '', slug: `b40-a-${tag}`, name: 'B40 A', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false };
-const B = { id: '', slug: `b40-b-${tag}`, name: 'B40 B', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false };
+const A = { id: '', slug: `b40-a-${tag}`, name: 'B40 A', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false, ...NEARBY_DEFAULTS };
+const B = { id: '', slug: `b40-b-${tag}`, name: 'B40 B', landingMd: null, status: 'active', showcaseEnabled: true, showcaseMax: null, showcaseRandom: false, ...NEARBY_DEFAULTS };
 
 const user = (email: string) => ({ id: email, email, subject: `email:${email}`, name: email, image: '' });
 const VICTIM = user(`victim-${tag}@example.org`);

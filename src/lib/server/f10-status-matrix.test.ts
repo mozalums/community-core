@@ -24,7 +24,7 @@ test('F10 R9: the route matrix detects HTTP 500 on every admitted admin page loa
       '--import', 'tsx', '--import', './src/lib/skin/register-node.ts',
       '--experimental-test-module-mocks', '--test', '--test-name-pattern', '^F10 .* load as ', path
     ], { encoding: 'utf8', env, timeout: 30000 });
-    assert.match(result.stdout, /# tests 28\b/, result.stdout + result.stderr);
+    assert.match(result.stdout, /# tests 32\b/, result.stdout + result.stderr);
     assert.notEqual(result.status, 0,
       'The matrix accepted injected HTTP 500 responses on all admitted page loads.\n' + result.stdout);
   } finally {

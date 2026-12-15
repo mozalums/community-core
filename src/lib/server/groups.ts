@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { query } from '$lib/server/postgres';
 import { isAdmin } from '$lib/server/admin';
 import { log } from '$lib/server/log';
+import { NEARBY_COLUMNS, nearbyFromRow, type NearbyRow, type NearbySettings } from '$lib/nearby';
 
 export type Group = {
 	id: string;
@@ -13,7 +14,7 @@ export type Group = {
 	// Null means every opted-in member.
 	showcaseMax: number | null;
 	showcaseRandom: boolean;
-};
+} & NearbySettings;
 
 export type ShowcaseSettings = Pick<Group, 'showcaseEnabled' | 'showcaseMax' | 'showcaseRandom'>;
 
@@ -26,7 +27,7 @@ type GroupRow = {
 	showcase_enabled: boolean;
 	showcase_max: number | null;
 	showcase_random: boolean;
-};
+} & NearbyRow;
 
 function mapGroup(r: GroupRow): Group {
 	return {
@@ -37,11 +38,13 @@ function mapGroup(r: GroupRow): Group {
 		status: r.status,
 		showcaseEnabled: r.showcase_enabled,
 		showcaseMax: r.showcase_max,
-		showcaseRandom: r.showcase_random
+		showcaseRandom: r.showcase_random,
+		...nearbyFromRow(r)
 	};
 }
 
-const GROUP_COLS = `id, slug, name, landing_md, status, showcase_enabled, showcase_max, showcase_random`;
+const GROUP_COLS = `id, slug, name, landing_md, status, showcase_enabled, showcase_max, showcase_random,
+	${NEARBY_COLUMNS}`;
 const IDENTITY_COLS = `id, slug, name, status`;
 
 export type GroupIdentity = Pick<Group, 'id' | 'slug' | 'name' | 'status'>;
@@ -128,6 +131,37 @@ export async function updateShowcaseSettings(
 				showcaseRandom: r.showcase_random
 			}
 		: null;
+}
+
+// Writes the eight nearby columns and nothing else, updated_at included,
+// returning the values it replaced, read under the row lock
+// updateShowcaseSettings takes for the same reason.
+export async function updateNearbySettings(
+	db: Pick<pg.PoolClient, 'query'>,
+	groupId: string,
+	next: NearbySettings
+): Promise<NearbySettings | null> {
+	const { rows } = await db.query<NearbyRow>(
+		`UPDATE "group" g
+		    SET nearby_enabled = $2, nearby_scaled = $3, nearby_km = $4,
+		        nearby_tier1_pop = $5, nearby_tier1_km = $6,
+		        nearby_tier2_pop = $7, nearby_tier2_km = $8, nearby_tier3_km = $9
+		   FROM (SELECT ${NEARBY_COLUMNS} FROM "group" WHERE id = $1 FOR UPDATE) old
+		  WHERE g.id = $1
+		RETURNING ${NEARBY_COLUMNS.replace(/nearby_/g, 'old.nearby_')}`,
+		[
+			groupId,
+			next.nearbyEnabled,
+			next.nearbyScaled,
+			next.nearbyKm,
+			next.nearbyTier1Pop,
+			next.nearbyTier1Km,
+			next.nearbyTier2Pop,
+			next.nearbyTier2Km,
+			next.nearbyTier3Km
+		]
+	);
+	return rows[0] ? nearbyFromRow(rows[0]) : null;
 }
 
 // A moderator works the membership request queue and reads the directory; an

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
+import { NEARBY_DEFAULTS } from '$lib/nearby';
 
 // Profile save and member deletion write Postgres alone, so each one's audit
 // row is the only record of who changed or removed a member. Driven against a
@@ -65,6 +66,7 @@ const GROUP = {
 	showcaseEnabled: true,
 	showcaseMax: null,
 	showcaseRandom: false,
+	...NEARBY_DEFAULTS,
 	status: 'active'
 };
 const MEMBER = {

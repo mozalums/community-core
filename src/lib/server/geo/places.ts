@@ -285,3 +285,59 @@ export async function resolvePlaceText(
 	if (here.length > 1 && here[0].population > here[1].population) return here[0];
 	return null;
 }
+
+// How close a misspelt query has to come to a place name to stand for it, and
+// how many such places it may stand for. Higher than the picker's 0.3: the
+// picker offers a list to choose from, while search widens the results on its
+// own, so a query has to be near enough to read as a typo.
+export const QUERY_PLACE_SIMILARITY = 0.5;
+export const MAX_QUERY_PLACES = 5;
+
+export type QueryPlace = Place & { lat: number; lon: number };
+
+// The places a whole search query names: every place one of whose names or
+// aliases folds to the query, or when none does, the few whose names are
+// trigram-close to it, closest first.
+//
+// An exact match always stands, whatever its population or length: "san" is
+// the towns named San, "bath" every Bath. What keeps a code from widening a
+// search is the alias data, which holds no code (CODE_LABELS in snapshot.ts),
+// not a rule here. The directory searches as the member types, so a query
+// that only begins a name ("san fr", "new y") must not read as a typo of it:
+// similarity alone would let it ("new y" scores 0.5 against "new york"), so a
+// query that begins any longer name has no fuzzy reading.
+export async function placesForQuery(client: Client, q: string): Promise<QueryPlace[]> {
+	const text = q.normalize('NFKC').trim().replace(/\s+/gu, ' ');
+	if (!text) return [];
+	const [folded] = await rowsOf<{ f: string }>(client, `SELECT ${foldSql('$1')} AS f`, [text]);
+	const f = folded?.f;
+	if (!f) return [];
+	const cols = `${PLACE_COLUMNS}, p.lat, p.lon`;
+	const exact = await rowsOf<QueryPlace>(
+		client,
+		`SELECT ${cols} FROM geo_place p
+		  WHERE p.id IN (SELECT place_id FROM geo_place_name WHERE name_folded = $1)
+		  ORDER BY p.population DESC, p.id`,
+		[f]
+	);
+	if (exact.length) return exact;
+	const begun = await rowsOf(
+		client,
+		`SELECT 1 FROM geo_place_name WHERE name_folded LIKE $1 LIMIT 1`,
+		[likePrefix(f)]
+	);
+	if (begun.length) return [];
+	return rowsOf<QueryPlace>(
+		client,
+		`SELECT ${cols}
+		   FROM (SELECT place_id, max(similarity(name_folded, $1)) AS sim
+		           FROM geo_place_name
+		          WHERE name_folded % $1
+		          GROUP BY place_id) m
+		   JOIN geo_place p ON p.id = m.place_id
+		  WHERE m.sim >= $2
+		  ORDER BY m.sim DESC, p.population DESC, p.id
+		  LIMIT ${MAX_QUERY_PLACES}`,
+		[f, QUERY_PLACE_SIMILARITY]
+	);
+}

@@ -242,3 +242,12 @@ test('a negated private checkbox label excludes nobody', opts, async () => {
 		assert.deepEqual(names(await directory(q)), ['Checked Person', 'Unchecked Person'], q);
 	}
 });
+
+test('a negated checkbox label excludes a member the place search finds', opts, async () => {
+	await boxFixture({ volunteer: 'on' }, {});
+	await pool!.query(`UPDATE member SET city = 'The City', place_id = 5391959 WHERE group_id = $1`, [
+		GROUP.id
+	]);
+	assert.deepEqual(names(await directory('San Francisco')), ['Checked Person', 'Unchecked Person']);
+	assert.deepEqual(names(await directory('San Francisco -volunteer')), ['Unchecked Person']);
+});

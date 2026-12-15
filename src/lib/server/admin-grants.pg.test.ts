@@ -42,9 +42,9 @@ before(async () => {
 	try {
 		await client.query('BEGIN');
 		await client.query(`CREATE SCHEMA ${SCHEMA}`);
-		// 30 adds the role column the resolver reads. It touches group_admin alone,
+		// 32 adds the role column the resolver reads. It touches group_admin alone,
 		// so the copy still runs against the v14 tables it was written for.
-		for (const m of MIGRATIONS.filter((x) => x.version <= 14 || x.version === 30)) {
+		for (const m of MIGRATIONS.filter((x) => x.version <= 14 || x.version === 32)) {
 			await client.query(m.sql);
 		}
 		await client.query('COMMIT');

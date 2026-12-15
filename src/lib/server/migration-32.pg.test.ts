@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { after, mock, test } from 'node:test';
 import pg from 'pg';
 
-// Migration 30 against real Postgres, applied to a database at version 29 that
+// Migration 32 against real Postgres, applied to a database at version 31 that
 // already holds admin grants. Each case builds that database in a schema of its
 // own inside one transaction and rolls it back.
 //
@@ -28,11 +28,11 @@ mock.module('$lib/server/log', {
 
 const { MIGRATIONS } = await import('./migrations');
 const { groupRole, isGroupAdmin } = await import('./groups');
-const m30 = MIGRATIONS.find((m) => m.version === 30)!;
+const m32 = MIGRATIONS.find((m) => m.version === 32)!;
 
-async function atVersion29<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+async function atVersion31<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
 	const c = await pool!.connect();
-	const schema = `m30_${randomBytes(4).toString('hex')}`;
+	const schema = `m32_${randomBytes(4).toString('hex')}`;
 	try {
 		await c.query('BEGIN');
 		// The engine's own lock key: other suites run migrate() concurrently, and
@@ -40,7 +40,7 @@ async function atVersion29<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> 
 		await c.query('SELECT pg_advisory_xact_lock(4607001)');
 		await c.query(`CREATE SCHEMA ${schema}`);
 		await c.query(`SET LOCAL search_path TO ${schema}, public`);
-		for (const m of MIGRATIONS.filter((x) => x.version <= 29)) await c.query(m.sql);
+		for (const m of MIGRATIONS.filter((x) => x.version <= 31)) await c.query(m.sql);
 		current = c;
 		return await fn(c);
 	} finally {
@@ -52,7 +52,7 @@ async function atVersion29<T>(fn: (c: pg.PoolClient) => Promise<T>): Promise<T> 
 
 async function seed(c: pg.PoolClient): Promise<string> {
 	const g = await c.query<{ id: string }>(
-		`INSERT INTO "group" (slug, name) VALUES ('m30', 'M30') RETURNING id`
+		`INSERT INTO "group" (slug, name) VALUES ('m32', 'M32') RETURNING id`
 	);
 	const groupId = g.rows[0].id;
 	await c.query(
@@ -65,21 +65,21 @@ async function seed(c: pg.PoolClient): Promise<string> {
 	return groupId;
 }
 
-test('migration 30 is the newest, and names group_admin_role', () => {
-	assert.equal(m30?.name, 'group_admin_role');
-	assert.equal(Math.max(...MIGRATIONS.map((m) => m.version)), 30);
+test('migration 32 is the newest, and names group_admin_role', () => {
+	assert.equal(m32?.name, 'group_admin_role');
+	assert.equal(Math.max(...MIGRATIONS.map((m) => m.version)), 32);
 });
 
-test('pg: every grant that existed before migration 30 reads as admin after it', opts, async () => {
-	await atVersion29(async (c) => {
+test('pg: every grant that existed before migration 32 reads as admin after it', opts, async () => {
+	await atVersion31(async (c) => {
 		const groupId = await seed(c);
 		const before = await c.query(
 			`SELECT 1 FROM information_schema.columns
 			  WHERE table_schema = current_schema() AND table_name = 'group_admin' AND column_name = 'role'`
 		);
-		assert.equal(before.rows.length, 0, 'the v29 schema already had a role column');
+		assert.equal(before.rows.length, 0, 'the v31 schema already had a role column');
 
-		await c.query(m30.sql);
+		await c.query(m32.sql);
 
 		const { rows } = await c.query<{ ident_subject: string; role: string }>(
 			`SELECT ident_subject, role FROM group_admin WHERE group_id = $1 ORDER BY 1`,
@@ -101,11 +101,11 @@ test(
 	'pg: the role column is NOT NULL, defaults to admin, and takes only the two roles',
 	opts,
 	async () => {
-		await atVersion29(async (c) => {
+		await atVersion31(async (c) => {
 			const groupId = await seed(c);
-			await c.query(m30.sql);
+			await c.query(m32.sql);
 			// Idempotent, as every migration here is.
-			await c.query(m30.sql);
+			await c.query(m32.sql);
 
 			await c.query(
 				`INSERT INTO group_admin (group_id, ident_subject, email, role)

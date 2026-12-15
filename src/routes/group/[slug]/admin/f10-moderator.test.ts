@@ -391,6 +391,7 @@ test('F10 R4: a moderator is shown only Requests in the admin nav', () => {
 		'/group/moz/admin/requests',
 		'/group/moz/admin/import',
 		'/group/moz/admin/landing',
+		'/group/moz/admin/location',
 		'/group/moz/admin/access',
 		'/group/moz/admin/audit'
 	]);
@@ -642,7 +643,7 @@ test('F10 R8: data-model.md documents group_admin.role', () => {
 	assert.match(model, /\*\*`group_admin`\*\*: `group_id`, `ident_subject`, `email`, `role`/);
 	assert.match(
 		model,
-		/`role` \(text, `NOT NULL`, default `admin`.*`admin` or `moderator`; migration 30\)/
+		/`role` \(text, `NOT NULL`, default `admin`.*`admin` or `moderator`; migration 32\)/
 	);
 });
 

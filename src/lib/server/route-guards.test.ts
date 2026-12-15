@@ -62,6 +62,16 @@ const writes = {
 		showcaseMax: null,
 		showcaseRandom: false
 	})),
+	updateNearbySettings: mock.fn(async () => ({
+		nearbyEnabled: true,
+		nearbyScaled: false,
+		nearbyKm: 50,
+		nearbyTier1Pop: 50000,
+		nearbyTier1Km: 15,
+		nearbyTier2Pop: 500000,
+		nearbyTier2Km: 30,
+		nearbyTier3Km: 60
+	})),
 	grantGroupAdmin: mock.fn(async () => true),
 	revokeGroupAdmin: mock.fn(async () => ({
 		subject: 'email:outsider@example.com',
@@ -131,6 +141,7 @@ mock.module('$lib/server/groups', {
 		resolveGroupRole: async () => (admin ? 'admin' : moderator ? 'moderator' : null),
 		updateLandingMd: writes.updateLandingMd,
 		updateShowcaseSettings: writes.updateShowcaseSettings,
+		updateNearbySettings: writes.updateNearbySettings,
 		listGroupAdmins: async () => [],
 		grantGroupAdmin: writes.grantGroupAdmin,
 		revokeGroupAdmin: writes.revokeGroupAdmin,
@@ -297,6 +308,16 @@ function form(): FormData {
 	body.set('mode', 'automatic');
 	body.set('requestId', '00000000-0000-4000-8000-0000000000ff');
 	body.set('githubUserId', '4242');
+	for (const [k, v] of Object.entries({
+		km: '50',
+		tier1_pop: '50000',
+		tier1_km: '15',
+		tier2_pop: '500000',
+		tier2_km: '30',
+		tier3_km: '60',
+		city: 'Springfield'
+	}))
+		body.set(k, v);
 	return body;
 }
 
@@ -316,6 +337,9 @@ function is403(e: unknown): boolean {
 }
 
 type Handler = (event: ReturnType<typeof post>) => Promise<unknown>;
+
+// Actions that compute an answer and write nothing, for an admin as for anyone.
+const READ_ONLY = new Set(['group/[slug]/admin/location ?/preview']);
 
 const handlers: { name: string; run: Handler }[] = [];
 const loads: { name: string; run: Handler }[] = [];
@@ -383,11 +407,17 @@ for (const { name, run } of handlers) {
 	});
 
 	// Without this the suite would still pass if the guard refused everyone, and
-	// a guard that refuses admins is not a guard, it is an outage.
+	// a guard that refuses admins is not a guard, it is an outage. An action
+	// that only reads proves the same by reaching the database.
 	test(`${name} still writes for a group admin`, async () => {
 		admin = true;
 		resetWrites();
 		await run(post({ ...OUTSIDER, subject: 'email:admin@example.com' }));
+		if (READ_ONLY.has(name)) {
+			assert.ok(reads.query.mock.callCount() > 0, 'the allowed read never reached the database');
+			assert.equal(writeCount(), 0, 'a read-only action wrote');
+			return;
+		}
 		assert.ok(writeCount() > 0, 'the allowed path performed no write — the test proves nothing');
 	});
 }
@@ -635,8 +665,8 @@ const actionTargets = handlers
 		};
 	});
 assert.ok(
-	loadTargets.length === 7 && actionTargets.length === handlers.length - 3,
-	`expected 7 admin pages and every admin action, got ${loadTargets.length} and ${actionTargets.length}`
+	loadTargets.length === 8 && actionTargets.length === handlers.length - 3,
+	`expected 8 admin pages and every admin action, got ${loadTargets.length} and ${actionTargets.length}`
 );
 
 for (const { name, target } of loadTargets) {
@@ -687,7 +717,8 @@ for (const { name, target } of actionTargets) {
 				} else if (reaches) {
 					assert.equal(res.status, 200, JSON.stringify(body));
 					assert.deepEqual([body.type, body.status], ['success', 200], JSON.stringify(body));
-					assert.ok(writeCount() > 0, 'the reached action wrote nothing');
+					if (READ_ONLY.has(name)) assert.equal(writeCount(), 0, 'a read-only action wrote');
+					else assert.ok(writeCount() > 0, 'the reached action wrote nothing');
 				} else {
 					assert.equal(res.status, 403, JSON.stringify(body));
 					assert.equal(body.type, 'error');

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, mock, test } from 'node:test';
 import pg from 'pg';
 import { EVERY_ROLE_FIELDS, fieldSchemaWith } from '$lib/server/field-schema-fake';
+import { NEARBY_DEFAULTS } from '$lib/nearby';
 
 mock.module('$lib/server/field-schema', { namedExports: fieldSchemaWith(EVERY_ROLE_FIELDS) });
 
@@ -61,6 +62,7 @@ const GROUP = {
 	showcaseEnabled: true,
 	showcaseMax: null,
 	showcaseRandom: false,
+	...NEARBY_DEFAULTS,
 	status: 'active'
 };
 mock.module('$lib/server/groups', {

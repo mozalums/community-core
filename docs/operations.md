@@ -33,12 +33,12 @@ Sessions under the old address are not deleted, since the script reaches only Po
 
 The [place picker](features.md#place-picker) answers from `src/lib/server/geo/places.tsv.gz`, a GeoNames snapshot committed to the repository, which migration 29 loads into `geo_place` and `geo_place_name` ([data model](data-model.md#places)). The app never downloads it: a deploy loads the bytes a reviewer saw. Refresh it when members report a place missing, or once a year or so; GeoNames adds and corrects places continually, and nothing breaks if you never do.
 
-1. On a development checkout with network access, run `pnpm geo:snapshot`. It downloads `cities500.zip`, `admin1CodesASCII.txt` and `countryInfo.txt` from `https://download.geonames.org/export/dump/`, rewrites the file, and prints the place count, the size and the date it records. It refuses to write a file of 8 MB or more and leaves the old one in place.
+1. On a development checkout with network access, run `pnpm geo:snapshot`. It downloads `cities500.zip`, `alternateNamesV2.zip`, `admin1CodesASCII.txt` and `countryInfo.txt` from `https://download.geonames.org/export/dump/`, rewrites the file, and prints the place count, the size and the date it records. It refuses to write a file of 8 MB or more and leaves the old one in place.
 2. Add a migration that loads it, the next version in `src/lib/server/migrations.ts`:
 
    ```ts
    {
-   	version: 30,
+   	version: 32,
    	name: 'geo_snapshot_2027_06',
    	sql: 'SELECT 1',
    	run: (client) => loadGeoSnapshot(client)

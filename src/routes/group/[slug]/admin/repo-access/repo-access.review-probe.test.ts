@@ -82,7 +82,8 @@ mock.module('$lib/server/redis', { namedExports: { redis: {} } });
 mock.module('$lib/server/groups', {
 	namedExports: {
 		getGroupBySlug: async () => current,
-		resolveGroupAdmin: async () => admin
+		resolveGroupAdmin: async () => admin,
+		resolveGroupRole: async () => (admin ? 'admin' : null)
 	}
 });
 mock.module('$lib/server/members', {

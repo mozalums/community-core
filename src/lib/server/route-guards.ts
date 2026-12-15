@@ -10,7 +10,12 @@
 // any address that can receive mail.
 
 import { error } from '@sveltejs/kit';
-import { getGroupBySlug, resolveGroupAdmin, type Group } from '$lib/server/groups';
+import {
+	getGroupBySlug,
+	resolveGroupAdmin,
+	resolveGroupRole,
+	type Group
+} from '$lib/server/groups';
 import { resolveMember, type Member } from '$lib/server/members';
 import type { SessionUser } from '$lib/server/session-store';
 
@@ -35,8 +40,25 @@ export async function requireGroupAdmin(
 	return group;
 }
 
-// The gate in group/[slug]/members/+layout.server.ts: a synced member or a
-// group admin. Short-circuits in that order, cheapest lookup first.
+// requireGroupAdmin's gate, opened to a moderator as well, for the membership
+// request queue and nothing else. Same refusal, same post-grant re-read.
+export async function requireGroupModerator(
+	params: { slug: string },
+	locals: App.Locals
+): Promise<Group> {
+	const identity = await getGroupBySlug(params.slug, { landing: false });
+	if (!identity) throw error(404, 'No such community');
+	if (!(await resolveGroupRole(identity, locals.user))) {
+		throw error(403, 'Group admins only');
+	}
+	const group = await getGroupBySlug(params.slug);
+	if (!group || group.id !== identity.id) throw error(404, 'No such community');
+	return group;
+}
+
+// The gate in group/[slug]/members/+layout.server.ts: a synced member, or a
+// group admin or moderator, who reads the directory to check a requester.
+// Short-circuits in that order, cheapest lookup first.
 export async function requireDirectoryAccess(
 	params: { slug: string },
 	locals: App.Locals
@@ -48,8 +70,7 @@ export async function requireDirectoryAccess(
 
 	const { member } = await resolveMember(group.id, user.email, user.subject);
 	if (member) return { group, user, member };
-	if (await resolveGroupAdmin(group, user)) return { group, user, member: null };
+	if (await resolveGroupRole(group, user)) return { group, user, member: null };
 
 	throw error(403, 'Directory members only');
 }
-

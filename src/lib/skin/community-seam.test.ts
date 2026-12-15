@@ -45,7 +45,11 @@ const GROUP = {
 	status: 'active'
 };
 mock.module('$lib/server/groups', {
-	namedExports: { getGroupBySlug: async () => GROUP, resolveGroupAdmin: async () => false }
+	namedExports: {
+		getGroupBySlug: async () => GROUP,
+		resolveGroupAdmin: async () => false,
+		resolveGroupRole: async () => null
+	}
 });
 mock.module('$lib/server/members', {
 	namedExports: {

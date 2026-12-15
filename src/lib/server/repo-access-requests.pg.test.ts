@@ -125,7 +125,8 @@ mock.module('$lib/server/groups', {
 	namedExports: {
 		getGroupBySlug: async (slug: string) => groups[slug] ?? null,
 		resolveGroupAdmin: async (g: { slug: string }, u: { subject?: string } | null) =>
-			!!u?.subject && admins[u.subject] === g.slug
+			!!u?.subject && admins[u.subject] === g.slug,
+		resolveGroupRole: async (g: { slug: string }, u: { subject?: string } | null) => (!!u?.subject && admins[u.subject] === g.slug ? 'admin' : null)
 	}
 });
 mock.module('$lib/server/log', {
@@ -870,7 +871,7 @@ test('F3 R7: an admin approving their own request is allowed and marked self', o
 	assert.equal(a.meta.self, true);
 });
 
-test('F3 R8: an admin of another group gets 404 on every new action', opts, async () => {
+test('F3 R8: an admin of another group gets 403 here and 404 under their own group on every new action', opts, async () => {
 	const m = await member('guarded', 1301);
 	await link(m);
 	await own('requestRepoAccess', m);
@@ -886,7 +887,7 @@ test('F3 R8: an admin of another group gets 404 on every new action', opts, asyn
 		const out = await catching(adminDo(action, fields, OTHER_ADMIN, OTHER_SLUG));
 		assert.equal(status(out), 404, `${action} answered ${status(out)}`);
 		const cross = await catching(adminDo(action, fields, OTHER_ADMIN, SLUG));
-		assert.equal(status(cross), 404, `${action} on this group answered ${status(cross)}`);
+		assert.equal(status(cross), 403, `${action} on this group answered ${status(cross)}`);
 	}
 	assert.equal((await request(m))?.state, 'requested');
 	assert.equal((await pool!.query(`SELECT 1 FROM github_block`)).rowCount, 0);
@@ -1065,14 +1066,14 @@ test('audit F3 R4 R7: dropping a request records the account login it belonged t
   assert.equal(a.meta.login, 'drop-audit');
 });
 
-test('audit F3 R8: another group admin gets 404 on every new action for the configured group', opts, async () => {
+test('audit F3 R8: another group admin gets 403 on every new action for the configured group', opts, async () => {
   const m = await member('cross-group-audit', 1605);
   const fields = { memberId: m.id, mode: 'automatic', login: m.login, blockId: m.id };
   const observed: Record<string, number> = {};
   for (const action of ['approve', 'deny', 'remove', 'mode', 'block', 'unblock']) {
     observed[action] = status(await catching(adminDo(action, fields, OTHER_ADMIN, SLUG)));
   }
-  assert.deepEqual(observed, { approve: 404, deny: 404, remove: 404, mode: 404, block: 404, unblock: 404 });
+  assert.deepEqual(observed, { approve: 403, deny: 403, remove: 403, mode: 403, block: 403, unblock: 403 });
 });
 
 test(

@@ -7,7 +7,7 @@ import type { LayoutServerLoad } from './$types';
 
 // Members-only gate. The hooks layer already guarantees a signed-in user on
 // the members route (401 → /login). Here we add the access check: a signed-in
-// visitor gets in if they're a synced member or a group admin; otherwise they're
+// visitor gets in if they're a synced member, a group admin or a moderator; otherwise they're
 // sent to the access-request form. The parent group layout has already resolved
 // both. The redirect tracks the clean vs prefixed URL the visitor is on (default
 // group serves clean root URLs).
@@ -24,8 +24,8 @@ import type { LayoutServerLoad } from './$types';
 // anyone but the row's own member before it reads the flow, and this layout
 // hands it no data.
 export const load: LayoutServerLoad = async ({ parent, params, url, locals, route }) => {
-	const { member, isGroupAdmin } = await parent();
-	if (member || isGroupAdmin) return {};
+	const { member, isGroupAdmin, groupRole } = await parent();
+	if (member || isGroupAdmin || groupRole) return {};
 	if (isGithubCallback(route.id)) return {};
 	const base = groupBase(url.pathname, params.slug);
 	const group = 'id' in params && params.id ? await getGroupBySlug(params.slug) : null;

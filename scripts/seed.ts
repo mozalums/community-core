@@ -1,8 +1,9 @@
-// Dev seed: the skin's default group + a handful of invented sample members +
-// the superadmin (from ADMIN_SUBJECTS) as a group_admin. Idempotent —
-// re-running upserts.
+// Dev seed: the skin's default group + a handful of invented sample members.
+// Idempotent — re-running upserts. ADMIN_SUBJECTS is never copied into
+// group_admin: the operator's authority lives in the env alone, so removing an
+// entry there removes it everywhere instead of leaving a community grant behind.
 //
-//   pnpm seed                 group, sample members, ADMIN_SUBJECTS as group admins
+//   pnpm seed                 group, sample members
 //   pnpm seed --personas      and the @example.test login accounts and cast,
 //                             the cast from the skin's `personas` when it has one
 //   pnpm seed --reset         empty every table first, then all of the above;
@@ -123,18 +124,6 @@ async function main() {
 		.split(',')
 		.map((s) => s.trim())
 		.filter(Boolean);
-	for (const subject of admins) {
-		await pool.query(
-			`INSERT INTO group_admin (group_id, ident_subject)
-			   VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-			[groupId, subject]
-		);
-	}
-	console.log(
-		admins.length
-			? `group_admin seeded: ${admins.join(', ')}`
-			: 'group_admin: none (ADMIN_SUBJECTS empty) — superadmin still works via env'
-	);
 
 	if (!personas) return;
 	await withClient((c) =>

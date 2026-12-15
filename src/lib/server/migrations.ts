@@ -1355,6 +1355,19 @@ export const MIGRATIONS: Migration[] = [
 			if (rows[0]?.current) return 'geo: snapshot loaded earlier in this migration run';
 			return loadGeoSnapshot(client);
 		}
+	},
+	{
+		// Every grant that exists today is a full admin grant, so the default
+		// gives each one the role it already had. An instance that predates this
+		// column reads any row as admin; it is safe only because no moderator row
+		// exists until this version's app writes one.
+		version: 32,
+		name: 'group_admin_role',
+		sql: /* sql */ `
+			ALTER TABLE group_admin
+				ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'admin'
+					CONSTRAINT group_admin_role_check CHECK (role IN ('admin', 'moderator'));
+		`
 	}
 ];
 

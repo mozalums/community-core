@@ -63,6 +63,7 @@ mock.module('$lib/server/groups', {
 	namedExports: {
 		getGroupBySlug: async () => GROUP,
 		resolveGroupAdmin: async () => isAdmin,
+		resolveGroupRole: async () => (isAdmin ? 'admin' : null),
 		updateLandingMd: async (c: unknown) => {
 			writes.push({ name: 'updateLandingMd', inTx: inTx && c === CLIENT });
 			return '# old';

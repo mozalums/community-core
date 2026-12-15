@@ -14,6 +14,8 @@
 		// Membership / role / auth flags from the layout data.
 		member?: boolean;
 		isGroupAdmin?: boolean;
+		// Where the Admin link goes; a moderator reaches only the request queue.
+		adminHref?: string;
 		signedIn?: boolean;
 		// Where "Sign in" should point (group-aware, from signInHref()).
 		signInHref: string;
@@ -27,6 +29,7 @@
 		groupName,
 		member = false,
 		isGroupAdmin = false,
+		adminHref,
 		signedIn = false,
 		signInHref,
 		profileHref
@@ -46,7 +49,9 @@
 	const items = $derived<Item[]>([
 		...(member ? [{ href: `${base}/members`, label: 'Directory', icon: 'directory' }] : []),
 		...(profileHref ? [{ href: profileHref, label: 'Profile', icon: 'profile' }] : []),
-		...(isGroupAdmin ? [{ href: `${base}/admin`, label: 'Admin', icon: 'admin' }] : []),
+		...(isGroupAdmin
+			? [{ href: adminHref ?? `${base}/admin`, label: 'Admin', icon: 'admin' }]
+			: []),
 		...(signedIn ? [] : [{ href: signInHref, label: 'Sign in', icon: 'signin' }])
 	]);
 

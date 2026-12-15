@@ -54,7 +54,8 @@ mock.module('$lib/server/groups', {
 	namedExports: {
 		getGroupBySlug: async () => GROUP,
 		resolveGroupAdmin: async (_g: unknown, u: { subject?: string } | null) =>
-			u?.subject === ADMIN.subject
+			u?.subject === ADMIN.subject,
+		resolveGroupRole: async (_g: unknown, u: { subject?: string } | null) => (u?.subject === ADMIN.subject ? 'admin' : null)
 	}
 });
 mock.module('$lib/server/log', {

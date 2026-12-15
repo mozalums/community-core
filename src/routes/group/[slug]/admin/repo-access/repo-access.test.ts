@@ -87,7 +87,8 @@ mock.module('$lib/server/redis', { namedExports: { redis: {} } });
 mock.module('$lib/server/groups', {
 	namedExports: {
 		getGroupBySlug: async () => current,
-		resolveGroupAdmin: async () => admin
+		resolveGroupAdmin: async () => admin,
+		resolveGroupRole: async () => (admin ? 'admin' : null)
 	}
 });
 mock.module('$lib/server/members', {
@@ -210,7 +211,10 @@ test('R6: the admin page lists linked members with their state and the last run,
 	assert.match(html, /action="\?\/sync"[\s\S]*Sync now/);
 
 	const nav = render(AdminLayout, {
-		props: { data: { group: GROUP, repoAccess: true }, children: () => '' } as never
+		props: {
+			data: { group: GROUP, isGroupAdmin: true, repoAccess: true },
+			children: () => ''
+		} as never
 	}).body;
 	assert.match(nav, /admin\/repo-access/);
 	assert.deepEqual(

@@ -918,7 +918,9 @@ const SKIN_SUBJECT: Record<string, string> = {
 	'src/e58-public-repo-safeguards.test.ts':
 		"the split carrying the security files into core and the starter's dependabot.yml into the skin repository",
 	'src/e59-run-settings.test.ts':
-		"deploy/run.sh and the dev overlay finding the site's tracked dev settings through a host's SKIN_DIR"
+		"deploy/run.sh and the dev overlay finding the site's tracked dev settings through a host's SKIN_DIR",
+	'src/lib/server/f10-operator-seed.pg.test.ts':
+		"the seed creating the skin's default group, run on a copy of the default skin under a unique group slug"
 };
 
 // Tests that launch another test file in a child process and hand it the
@@ -926,7 +928,8 @@ const SKIN_SUBJECT: Record<string, string> = {
 // Only that one literal is set aside; any other selection in them still counts.
 const DEFAULT_SKIN_CHILD = new Set([
 	'src/lib/server/repo-access-db-isolation.review-probe.test.ts',
-	'src/lib/server/geo/f7-round2-backfill.pg.test.ts'
+	'src/lib/server/geo/f7-round2-backfill.pg.test.ts',
+	'src/lib/server/f10-status-matrix.test.ts'
 ]);
 const DEFAULT_SKIN_FOR_CHILD = /SKIN_DIR: ?'skin\/default'/g;
 

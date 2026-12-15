@@ -25,7 +25,7 @@ const gate = await import(local('src/routes/group/[slug]/members/+layout.server.
 Object.assign(globalThis, { __SVELTEKIT_SERVER_TRACING_ENABLED__: false });
 const { render_data } = await import(local('node_modules/@sveltejs/kit/src/runtime/server/data/index.js'));
 
-async function response(invalidated: boolean[], suffix = '') {
+async function response(invalidated: boolean[], suffix = '', groupRole: string | null = null) {
   const url = new URL('https://www.example.org/members' + suffix);
   const event = {
     url, request: new Request(url), params: { slug: GROUP.slug },
@@ -35,7 +35,7 @@ async function response(invalidated: boolean[], suffix = '') {
   };
   const nodes = [
     { server: { load: async () => ({}) } },
-    { server: { load: async () => ({ member: null, isGroupAdmin: false }) } },
+    { server: { load: async () => ({ member: null, isGroupAdmin: false, groupRole }) } },
     { server: gate },
     { server: directory }
   ];
@@ -56,5 +56,15 @@ for (const suffix of ['', '?q=Hidden']) {
     assert.equal(JSON.parse(result.body).type, 'redirect', result.body);
     assert.equal(JSON.parse(result.body).location, '/request');
     assert.doesNotMatch(result.body, /Hidden Member|Private City/);
+  });
+}
+
+// F10: a moderator who is not a member reads the directory to check a
+// requester, on a full load and on the leaf's data alone.
+for (const invalidated of [[true, true, true, true], [false, false, false, true]]) {
+  test(`F10 a moderator reads the directory (${invalidated[0] ? 'full' : 'leaf-only'})`, async () => {
+    const { body } = await response(invalidated, '', 'moderator');
+    assert.equal(JSON.parse(body).type, 'data', body);
+    assert.match(body, /Hidden Member/);
   });
 }

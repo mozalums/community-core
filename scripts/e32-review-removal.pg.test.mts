@@ -25,7 +25,8 @@ mock.module('$lib/server/postgres', { namedExports: {
 }});
 mock.module('$lib/server/groups', { namedExports: {
   getGroupBySlug: async () => group,
-  resolveGroupAdmin: async (_g: unknown, u: typeof user | null) => u?.subject === admin.subject
+  resolveGroupAdmin: async (_g: unknown, u: typeof user | null) => u?.subject === admin.subject,
+  resolveGroupRole: async (_g: unknown, u: typeof user | null) => (u?.subject === admin.subject ? 'admin' : null)
 }});
 mock.module('$lib/server/avatars', { namedExports: {
   emailMd5: (s: string) => s, ensureAvatarRows: async () => new Map(),

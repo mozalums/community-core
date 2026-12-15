@@ -100,8 +100,15 @@ mock.module('$lib/server/audit', {
 		})
 	}
 });
+// The addresses on the roster, as resolveMember finds them: a grant names a member.
+const roster = new Set<string>();
 mock.module('$lib/server/members', {
-	namedExports: { resolveMember: async () => ({ member: null, firstLogin: false }) }
+	namedExports: {
+		resolveMember: async (_g: string, email: string | null) => ({
+			member: email && roster.has(email.toLowerCase()) ? { id: `m-${email}` } : null,
+			firstLogin: false
+		})
+	}
 });
 
 const { resolveGroupAdmin } = await import('./groups');
@@ -110,6 +117,7 @@ const { actions } = await import('../../routes/group/[slug]/admin/access/+page.s
 beforeEach(() => {
 	db.members.clear();
 	db.admins.clear();
+	roster.clear();
 	statements.length = 0;
 	warnings.length = 0;
 	audits.length = 0;
@@ -187,6 +195,7 @@ test('self-revoke is refused, says why, and removes nothing', async () => {
 
 test('a grant may name an address that has never signed in, and is audited as authz in the same transaction', async () => {
 	db.admins.set(ADMIN.subject, ADMIN.email);
+	roster.add('stranger@example.com');
 	const out = (await post('grant', ADMIN, { email: '  Stranger@Example.com ' })) as {
 		message: string;
 	};
@@ -288,6 +297,7 @@ test('a grant that is not an email address is refused without a write', async ()
 test('a repeat grant changes nothing and records nothing', async () => {
 	db.admins.set(ADMIN.subject, ADMIN.email);
 	db.admins.set('email:twice@example.com', 'twice@example.com');
+	roster.add('twice@example.com');
 	const out = (await post('grant', ADMIN, { email: 'twice@example.com' })) as {
 		message: string;
 	};

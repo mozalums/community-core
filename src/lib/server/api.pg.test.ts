@@ -527,21 +527,39 @@ test('pg: every malformed or refused token gets one identical 401 body', opts, a
 	assert.deepEqual([...bodies], [JSON.stringify(UNAUTHORIZED)]);
 });
 
-test('pg: an unknown slug is 404 for a live token and 401 for anyone else', opts, async () => {
-	const slug = 'no-such-group';
-	const live = await call(membersRoute.GET, 'members', { slug, headers: headers('read') });
-	assert.equal(live.status, 404);
-	assert.deepEqual(await live.json(), { error: 'not_found' });
-	for (const cred of ['none', 'revoked', 'session-only'] as Cred[]) {
-		const res = await call(membersRoute.GET, 'members', { slug, headers: headers(cred) });
-		assert.equal(res.status, 401, cred);
-	}
-	// A token for one group is a bad token for another, not a missing page.
-	const cross = await call(membersRoute.GET, 'members', {
+test('pg: a slug the token is not bound to is 401 whether or not it exists', opts, async () => {
+	const missing = await call(membersRoute.GET, 'members', {
+		slug: 'no-such-group',
+		headers: headers('read')
+	});
+	const foreign = await call(membersRoute.GET, 'members', {
 		slug: OTHER.slug,
 		headers: headers('write')
 	});
-	assert.equal(cross.status, 401);
+	assert.equal(missing.status, 401);
+	assert.equal(foreign.status, 401);
+	assert.deepEqual(await missing.json(), await foreign.json());
+	for (const cred of ['none', 'revoked', 'session-only'] as Cred[]) {
+		const res = await call(membersRoute.GET, 'members', {
+			slug: 'no-such-group',
+			headers: headers(cred)
+		});
+		assert.equal(res.status, 401, cred);
+	}
+});
+
+test("pg: the token's own group answers 404 once it is no longer active", opts, async () => {
+	await pool!.query(`UPDATE "group" SET status = 'archived' WHERE id = $1`, [OTHER.id]);
+	try {
+		const res = await call(membersRoute.GET, 'members', {
+			slug: OTHER.slug,
+			headers: headers('other-group')
+		});
+		assert.equal(res.status, 404);
+		assert.deepEqual(await res.json(), { error: 'not_found' });
+	} finally {
+		await pool!.query(`UPDATE "group" SET status = 'active' WHERE id = $1`, [OTHER.id]);
+	}
 });
 
 // ---------------------------------------------------------------------------

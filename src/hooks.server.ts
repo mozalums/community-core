@@ -126,6 +126,25 @@ function trustedOrigin(): string | null {
 	}
 }
 
+// The bearer API under /api/v1/groups/[slug]/ authenticates from the
+// `Authorization` header alone (src/lib/server/api.ts). The browser controls
+// below exist to stop a cookie being ridden or to demand a cookie, and neither
+// applies to a credential a browser never attaches on its own: a cross-site
+// page cannot set `Authorization` without a CORS preflight this app never
+// answers. So these handlers skip the origin check, the site gate and the
+// session load, and answer their own JSON 401 to a cookie-only request rather
+// than a text 403 or the gate's HTML page. Matched on the resolved route id,
+// so the skip reaches exactly these handlers and no path rerouted elsewhere.
+const BEARER_API_ROUTE = /^\/api\/v1\/groups\/\[slug\]\//;
+
+function bearerApi(event: Parameters<Handle>[0]['event']): boolean {
+	return BEARER_API_ROUTE.test(event.route.id ?? '');
+}
+
+function browserOnly(handle: Handle): Handle {
+	return (input) => (bearerApi(input.event) ? input.resolve(input.event) : handle(input));
+}
+
 const originCheck: Handle = async ({ event, resolve }) => {
 	if (SAFE_METHODS.has(event.request.method)) return resolve(event);
 	const origin = event.request.headers.get('origin');
@@ -155,7 +174,7 @@ const originCheck: Handle = async ({ event, resolve }) => {
 // the user with no second factor), so the digest is what makes these lines safe
 // to ship off the host while still following one visitor across them.
 const sessionLoader: Handle = async ({ event, resolve }) => {
-	const sessionId = event.cookies.get(SESSION_COOKIE_NAME);
+	const sessionId = bearerApi(event) ? undefined : event.cookies.get(SESSION_COOKIE_NAME);
 	event.locals.sessionId = sessionId || null;
 	event.locals.session = null;
 	event.locals.user = null;
@@ -374,6 +393,8 @@ const siteGate = createSiteGate(parseGateConfig(env), { secure: !dev });
 // reads only the request's own cookie header and resolves no session.
 // originCheck follows, ahead of every hook that reads a session or a store, so
 // a refused request costs nothing and its 403 still carries the header baseline.
+// Both skip the bearer API routes (browserOnly), which carry no browser
+// credential for either to protect.
 // siteGate sits before everything else that remains: it
 // returns its responses rather than throwing, so they still collect the header
 // baseline on the way out, and short-circuiting above sessionLoader means a
@@ -381,8 +402,8 @@ const siteGate = createSiteGate(parseGateConfig(env), { secure: !dev });
 export const handle: Handle = sequence(
 	securityHeaders,
 	expireRetiredCookies,
-	originCheck,
-	siteGate,
+	browserOnly(originCheck),
+	browserOnly(siteGate),
 	staticCache,
 	noStoreGated,
 	sessionLoader,

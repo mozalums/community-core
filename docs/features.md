@@ -273,12 +273,12 @@ Send the token in an `Authorization` header:
 curl -H "Authorization: Bearer cc_…" https://example.org/api/v1/groups/<slug>/requests
 ```
 
-The API reads that header and nothing else. A session cookie is ignored, so a signed-in admin's browser cannot be made to call the API from another site, and a request that carries a session cookie and no `Authorization` header gets `401`.
+The API reads that header and nothing else. A session cookie is ignored, so a signed-in admin's browser cannot be made to call the API from another site, and a request that carries a session cookie and no `Authorization` header gets `401`. The browser-only controls in `src/hooks.server.ts` skip these routes, matched on the resolved route id: the cross-site origin check, the site gate (`SITE_GATE=password`) and the session lookup. A script needs no gate cookie, and a cross-site request carrying only a session cookie gets the API's JSON `401` rather than the origin check's text `403`. A cross-site page still cannot call the API with a token, since sending `Authorization` from another origin needs a CORS preflight the app never answers. Every other route, and any `/api/` path that matches no API route, keeps the origin check and the gate. The security headers apply to API responses as to every other.
 
 Each request is checked in this order, and the first failure answers:
 
-1. **The token.** A missing or malformed header, an unknown token, a wrong secret, a revoked token, or a token minted for another group all get the same `401` with the body `{"error":"unauthorized"}` and `WWW-Authenticate: Bearer`. The response does not say which check failed.
-2. **The group.** A slug that names no active group gets `404` `{"error":"not_found"}`, but only once the token has authenticated: without a valid token the answer is the `401` above.
+1. **The token.** A missing or malformed header, an unknown token, a wrong secret, a revoked token, or a token minted for another group all get the same `401` with the body `{"error":"unauthorized"}` and `WWW-Authenticate: Bearer`. The response does not say which check failed. A token authenticates for one group only: the group is resolved from the token, and a slug in the URL that is not that group's gets the same `401`, whether it names another group or none at all. A token cannot be used to learn which other slugs exist.
+2. **The group.** When the slug is the token's own group but that group is no longer active, the answer is `404` `{"error":"not_found"}`.
 3. **The rate limit.** 120 requests per token per 60-second window, counted in Redis with the same fixed-window counter as the sign-in limits. Past it, `429` `{"error":"rate_limited"}` with `Retry-After: 60`. Only an authenticated request spends a token's allowance, so nobody else can exhaust it.
 4. **The scope.** A `write` endpoint called with a read-only token gets `403` `{"error":"insufficient_scope"}`.
 

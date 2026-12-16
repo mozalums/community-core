@@ -6,7 +6,7 @@
 // it cannot attach a token it does not hold.
 
 import type { Group } from '$lib/server/groups';
-import { getGroupBySlug } from '$lib/server/groups';
+import { getGroupById } from '$lib/server/groups';
 import { memberRef } from '$lib/group-nav';
 import type { Member } from '$lib/server/members';
 import { emailMd5 } from '$lib/server/avatars';
@@ -47,9 +47,11 @@ const unauthorized = () =>
 export type ApiCaller = { group: Group; token: VerifiedToken };
 
 // Order matters, and each step is the one the requirement names:
-// the token authenticates first, so an unknown slug answers 404 only to a
-// caller holding a live token, and an unauthenticated probe learns nothing.
-// A token from another group is a 401 like any other bad token. Then the rate
+// the token authenticates first, and it authenticates for its own group only.
+// The group is resolved from the token, never from the URL, so a slug the
+// token is not bound to gets the same 401 whether or not it names a group: a
+// token for one group cannot probe which other slugs exist. Only a caller
+// bound to the slug learns that its group is inactive (404). Then the rate
 // limit, spent only by a holder of the token, so a stranger who learns a
 // token's id cannot exhaust its bucket. Then the scope.
 export async function authenticateApi(
@@ -62,9 +64,9 @@ export async function authenticateApi(
 	const token = m ? await verifyApiToken(m[1]) : null;
 	if (!token) return unauthorized();
 
-	const group = await getGroupBySlug(slug);
-	if (!group) return apiJson(404, { error: 'not_found' });
-	if (group.id !== token.groupId) return unauthorized();
+	const group = await getGroupById(token.groupId);
+	if (!group || group.slug !== slug) return unauthorized();
+	if (group.status !== 'active') return apiJson(404, { error: 'not_found' });
 
 	if (
 		await rateLimited(rateLimitKey('api-token', token.id), API_RATE.max, API_RATE.windowSeconds)

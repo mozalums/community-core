@@ -97,6 +97,16 @@ const config = {
 				'object-src': ['none']
 			}
 		},
+		// SvelteKit's own CSRF check runs before any hook and cannot be scoped to
+		// a route, so it answered the bearer API's cookie-only form POSTs with a
+		// text 403 the API's JSON 401 contract forbids. `originCheck` in
+		// src/hooks.server.ts carries every refusal it made, for every route but
+		// that API: a mismatched Origin on any unsafe method, and a missing one on
+		// a form content type. '*' is the documented off switch; `checkOrigin` is
+		// deprecated.
+		csrf: {
+			trustedOrigins: ['*']
+		},
 		// Deploys never reach already-open tabs: an SPA tab keeps client-side
 		// routing on its old bundles (and old fixes) indefinitely. Poll
 		// /_app/version.json every 90 seconds so a stale tab notices the new

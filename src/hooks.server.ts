@@ -95,10 +95,11 @@ const expireRetiredCookies: Handle = async ({ event, resolve }) => {
 	return response;
 };
 
-// SvelteKit compares `Origin` only on form content types, so a JSON or
-// untyped POST from any other origin, a sibling subdomain included, reached its
-// handler on `SameSite=Lax` alone, and Lax treats every `*.<apex>` host as the
-// same site. This compares every unsafe method, whatever its body.
+// SvelteKit's own check compares `Origin` only on form content types, so a JSON
+// or untyped POST from any other origin, a sibling subdomain included, would
+// reach its handler on `SameSite=Lax` alone, and Lax treats every `*.<apex>`
+// host as the same site. This compares every unsafe method, whatever its body,
+// and is the only origin check: SvelteKit's is off (svelte.config.js).
 //
 // The origin compared against is the configured one, never the request's
 // `Host`: a client that forges `Host` must not be able to make its own origin
@@ -110,9 +111,23 @@ const expireRetiredCookies: Handle = async ({ event, resolve }) => {
 // the canonical www URL.
 //
 // A request carrying neither header is not a browser's, and holds no cookie a
-// browser would have attached for it.
+// browser would have attached for it, except on a form content type: SvelteKit
+// refused those without an Origin before its own check was switched off for
+// the bearer API (svelte.config.js), and this keeps that refusal, outside
+// `vite dev` as SvelteKit did.
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const SAME_SITE_FETCH = new Set(['same-origin', 'none']);
+const FORM_CONTENT_TYPES = new Set([
+	'application/x-www-form-urlencoded',
+	'multipart/form-data',
+	'text/plain',
+	'application/x-sveltekit-formdata'
+]);
+
+function formContentType(request: Request): boolean {
+	const type = request.headers.get('content-type')?.split(';', 1)[0].trim() ?? '';
+	return FORM_CONTENT_TYPES.has(type.toLowerCase());
+}
 const DEV_SERVER_ORIGIN = 'http://localhost:5870';
 
 function trustedOrigin(): string | null {
@@ -152,7 +167,8 @@ const originCheck: Handle = async ({ event, resolve }) => {
 	const refused =
 		origin !== null
 			? origin !== trustedOrigin()
-			: fetchSite !== null && !SAME_SITE_FETCH.has(fetchSite);
+			: (fetchSite !== null && !SAME_SITE_FETCH.has(fetchSite)) ||
+				(!dev && formContentType(event.request));
 	if (!refused) return resolve(event);
 	log.warn('security.origin-refused', {
 		path: event.url.pathname,

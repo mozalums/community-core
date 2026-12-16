@@ -257,13 +257,39 @@ test('B37 R3: a refused request never resolves the session and logs one line', a
   assert.equal(refused[0].secFetchSite, 'same-site');
 });
 
-test('B37 R5: SvelteKit form origin check stays on', async () => {
+// SvelteKit's own form origin check is off (svelte.config.js), because it runs
+// before any hook and answered the bearer API in a form that API may not use.
+// Every refusal it made on a browser route is the hook's to make instead.
+test('the framework check is off only in favor of the hook', async () => {
   const config = (await import('../../../svelte.config.js')).default as {
     kit: { csrf?: { checkOrigin?: boolean; trustedOrigins?: string[] } };
   };
-  assert.notEqual(config.kit.csrf?.checkOrigin, false);
-  assert.deepEqual(config.kit.csrf?.trustedOrigins ?? [], []);
+  assert.deepEqual(config.kit.csrf?.trustedOrigins, ['*']);
 });
+
+for (const type of [
+  'application/x-www-form-urlencoded',
+  'multipart/form-data; boundary=b37',
+  'TEXT/PLAIN;charset=utf-8',
+  'application/x-sveltekit-formdata'
+]) {
+  for (const name of Object.keys(routes) as (keyof typeof routes)[]) {
+    for (const [label, origin] of [
+      ['a foreign Origin', { origin: 'https://dev.b37.example' }],
+      ['Origin: null', { origin: 'null' }],
+      ['no Origin', {}]
+    ] as const) {
+      test(`${name}: a ${type} POST with ${label} is refused by the hook`, async () => {
+        const { status, reached } = await post(name, {
+          headers: { 'content-type': type, ...origin },
+          body: 'json'
+        });
+        assert.equal(status, 403);
+        assert.deepEqual(reached, []);
+      });
+    }
+  }
+}
 
 for (const configured of [
   'https://www.b37.example:443',

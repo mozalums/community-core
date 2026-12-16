@@ -23,6 +23,7 @@
 					{ href: `${base}/admin/landing`, label: 'Landing page', icon: 'landing' },
 					{ href: `${base}/admin/location`, label: 'Location search', icon: 'location' },
 					{ href: `${base}/admin/access`, label: 'Admin access', icon: 'access' },
+					{ href: `${base}/admin/api-tokens`, label: 'API tokens', icon: 'access' },
 					...(data.repoAccess
 						? [{ href: `${base}/admin/repo-access`, label: 'Repo access', icon: 'access' }]
 						: []),

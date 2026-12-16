@@ -55,9 +55,8 @@ export const REFERRER_POLICY = 'strict-origin-when-cross-origin';
 // It is not `no-referrer`, which closes the same leak and also breaks sign-in.
 // Fetch's "append a request Origin header" step reads the referrer policy for
 // any request that is not GET or HEAD, and under `no-referrer` it sends
-// `Origin: null`. SvelteKit's csrf.checkOrigin compares that against
-// `event.url.origin` and rejects the POST with "Cross-site POST form
-// submissions are forbidden", so the confirm button on this very page cannot
+// `Origin: null`. The origin check in hooks.server.ts compares that against
+// ORIGIN and refuses the POST, so the confirm button on this very page cannot
 // work. Every policy in the strict-origin family is exempt from that rule
 // except on an https-to-http downgrade, which TLS termination rules out here.
 export const AUTH_REFERRER_POLICY = 'strict-origin';

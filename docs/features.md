@@ -38,14 +38,14 @@ Removing `SITE_GATE` (or setting it to `off`) and restarting takes the door away
 
 The gate is the fourth handler in `src/hooks.server.ts`, after `securityHeaders`, `expireRetiredCookies` and `originCheck` and above every handler that reads a store, so a gated request costs no Redis or Postgres round-trip. It returns its responses rather than throwing, which is what keeps the header baseline on them; see the note on thrown redirects at the bottom of that file. Guessing is metered at 10 attempts per 15 minutes per client address, through the same counters the sign-in sender uses. A Redis outage removes the cap, not the check.
 
-**Testing it with `curl` needs an `Origin` header.** SvelteKit's own CSRF check runs before `handle`, so a form-encoded POST without one is refused with `403` before the gate ever sees it, which reads like a broken gate:
+**Testing it with `curl` needs an `Origin` header.** The origin check runs before the gate, so a form-encoded POST without one is refused with `403` before the gate ever sees it, which reads like a broken gate:
 
 ```bash
-curl -X POST -d 'gate-password=…' https://www.example.org/                    # 403, SvelteKit
+curl -X POST -d 'gate-password=…' https://www.example.org/                    # 403, origin check
 curl -X POST -d 'gate-password=…' -H 'Origin: https://www.example.org' …      # the gate answers
 ```
 
-Browsers send `Origin` on every POST, so nobody using one meets this. The gate keeps its own origin check regardless: it is the response built inside the hook that SvelteKit's protection does not cover.
+Browsers send `Origin` on every POST, so nobody using one meets this.
 
 ### What the gate does not cover
 
@@ -69,7 +69,7 @@ Self-hosted passwordless sign-in:
 
 - `/login`: enter an email (also the no-JS fallback for the landing-page modal). The wordmark links home and a line under the form links to `/join`, both for the group named in `callbackUrl`. A single-use token (hashed at rest in Redis, 30-minute TTL, rate-limited per email and IP) is mailed over the relay described in [Mail](#mail).
 - **Send limits**: every emailed link, sign-in or [address change](#sign-in-email-change), spends three counters per 15-minute window (`sendRateLimited`, `src/lib/server/magic-link.ts`). **5 per address per caller IP** (`magic-rl:e-ip`) stops one caller filling an inbox, and because it is keyed on the caller as well, one caller using it up does not stop anyone else's link to that address. **20 per address across all callers** (`magic-rl:e`) bounds the total mail one inbox can be sent. Only a send both per-caller counters let through spends it, so one caller retrying past its own 5 spends nothing more of it; 20 sends from any mix of at least four callers reach it, and while it holds nobody's link to that address goes out. **20 per caller IP** (`magic-rl:ip`) is shared with passkey sign-in. A refused send looks like a sent one: the member sees the same "check your email" answer, so the page never says whether an address exists, and no mail arrives. They get a link by waiting out the window, at most 15 minutes, or by signing in with a passkey, which spends no per-address counter. Each counter is created with its TTL in one `MULTI` (`INCR` plus `EXPIRE NX`), so a dropped connection cannot leave a counter that never expires. The refusal is logged as `auth.magic.rate-limited` with which counter tripped.
-- `/auth/magic`: the emailed link opens a confirmation page. The GET only reads the token; the "Sign in" button POSTs a form action, which is what consumes it and mints a session in **Redis**, carried by the cookie [`SESSION_COOKIE_NAME`](configuration.md#session-cookie-name-session_cookie_name) names. The session subject is `email:<addr>`, which is what member matching, admin resolution, and stars key on. Consuming on POST is what keeps a mail scanner's prefetch, which is an ordinary GET, from burning a member's only way in; the CSRF cover is SvelteKit's origin check on form-content-type POSTs. When the token is missing, expired, or already spent, the same page is a "send me a new link" form rather than a statement, so every dead end has an exit.
+- `/auth/magic`: the emailed link opens a confirmation page. The GET only reads the token; the "Sign in" button POSTs a form action, which is what consumes it and mints a session in **Redis**, carried by the cookie [`SESSION_COOKIE_NAME`](configuration.md#session-cookie-name-session_cookie_name) names. The session subject is `email:<addr>`, which is what member matching, admin resolution, and stars key on. Consuming on POST is what keeps a mail scanner's prefetch, which is an ordinary GET, from burning a member's only way in; the CSRF cover is the origin check in `src/hooks.server.ts`, which refuses a form POST whose `Origin` is foreign, `null` or missing. When the token is missing, expired, or already spent, the same page is a "send me a new link" form rather than a statement, so every dead end has an exit.
 - **Session lifetime**: 24 hours, absolute, from the moment the link is confirmed. Nothing renews it: a member signing in on Monday morning is signed out on Tuesday morning whether they were active or not. Three things carry the limit and only the last is enforced here: the Redis key's TTL (`SESSION_TTL`), the cookie's `Expires`, and an `expiresAt` deadline stamped into the session itself, which `getSession` evicts on (`src/lib/server/session-lifetime.ts`). The stamp is what makes the timeout the server's: a Redis key that loses its TTL, or a client that keeps presenting an expired cookie, would otherwise stay signed in with nothing able to notice. A request whose session is gone gets the cookie cleared, so a spent credential stops riding along on every later request.
 - `/logout`: clears the session. **POST only.** A GET sign-out is reachable by any page that can put a top-level navigation in front of the browser, so every sign-out control in the tree is a form (`src/lib/components/SignOut.svelte`) and SvelteKit's origin check is what a third-party page cannot satisfy.
 
@@ -210,6 +210,7 @@ Requests live in the `access_request` table.
 - **Admins** and **moderators** review at `/admin/requests` (linked from the Admin home, and the only admin page a moderator's nav shows; see [Admin access](#admin-access)). A moderator works this queue exactly as an admin does: the same Approve and Deny, the same `request.approved` and `request.denied` audit rows with the moderator as actor, and the directory open to them so they can check a requester against it. A member who holds neither role, and a guest, get `403` from the page, its data and both actions. Both actions take the request's **id**, never the email, so a click cannot act on a request created for the same address after the page rendered. Each request card has a copy button after the name and another after the email, which put that text on the clipboard as shown; the name button appears only when the request has a name, so a card headed by its email or by the "Unnamed request" placeholder offers no name to copy. Copying needs a secure origin (HTTPS or `localhost`), because browsers expose the clipboard nowhere else; on any other origin, or when the browser refuses, the button announces that the copy failed and the text can be selected by hand.
   - **Approve** runs in one transaction: lock the row with `status = 'pending'` in the predicate, create the member from `data` through `member-write.ts` (which writes a `member.created` audit row), mark the request `approved`, and write a `request.approved` audit row. A second approval of the same request finds nothing pending and is refused with `409`, so it can never create a second member. An address that is already an active member keeps its profile. The welcome email goes out after the commit and never fails the approval.
   - **Deny** marks the request `denied` with an optional reason, writes a `request.denied` audit row, then signs the applicant out. Revoking the sessions happens after the commit and never fails the denial.
+  - A read-write [API](#api) token approves and denies through the same code, `approveAndNotify` and `denyAndRevoke` in `src/lib/server/requests.ts`, so the transaction, the audit rows, the approval email and the session revocation are identical whichever way the decision arrives.
 
 ## Admin access
 
@@ -223,7 +224,7 @@ A visitor is a group admin if **either** of these holds (resolved server-side by
 
 - **`group_admin`** table: per-group grants, keyed by subject (`email:<address>`, lowercased), each with a `role` of `admin` or `moderator`. Only a row whose role is `admin` makes its subject a group admin. Managed from **`/admin/access`**: list the group's grants with their roles, grant an email address as admin or moderator (the address must belong to an active member of the group, but need not have signed in yet), change a grant's role, revoke either role. A grant to an address that already holds one leaves its role as it was; changing it is a separate action. Each grant, role change and revoke writes an `authz` row to the audit trail in the same transaction (`group-admin.granted`, `group-admin.role-changed`, `group-admin.revoked`), with the role in `meta`. An admin cannot revoke their own grant or change their own role, so a group is never left without an admin by a slip; `ADMIN_SUBJECTS` stays the way back in. Changes to one group's grants take a lock on the group and re-check under it that the actor still holds `admin` (a `moderator` row does not pass), so two admins revoking each other cannot both succeed, and an admin demoted mid-request changes nothing. If the lookup fails, the visitor is treated as holding no role rather than shown an error. `pnpm seed` does not copy `ADMIN_SUBJECTS` into `group_admin`, so taking a subject out of `ADMIN_SUBJECTS` ends its admin access everywhere. A `group_admin` row that an earlier seed wrote for such a subject stays until an admin revokes it; revoking it removes only that group grant, and the account keeps admin access while it is still in `ADMIN_SUBJECTS`.
 
-Admins see the **Admin** nav item, reach `/admin/*` (overview, landing editor, membership requests, roster import and export, admin access, audit trail, and repo access where the skin's `repo_access.group` is this group), can edit any member's profile, and get into the directory even without a member row of their own.
+Admins see the **Admin** nav item, reach `/admin/*` (overview, landing editor, membership requests, roster import and export, admin access, API tokens, audit trail, and repo access where the skin's `repo_access.group` is this group), can edit any member's profile, and get into the directory even without a member row of their own.
 
 Access comes in three tiers. Each admin page, its data request and each of its form actions check the tier for themselves, so a page a tier does not reach answers `403` however it is requested.
 
@@ -238,6 +239,113 @@ Every community role is held by a member. On `/admin/access`, the grant action a
 The operator is the one exception. `ADMIN_SUBJECTS` is how someone runs the site without being a member: those subjects hold no `group_admin` row and need none, and stay admin in every group whether or not they are a member anywhere.
 
 Grants made before this rule, or whose holder has since left the roster, keep working; nothing revokes them automatically. `/admin/access` marks each such grant with **Not a member**, and an admin can revoke it from there.
+
+## API
+
+A group admin can give a script access to that group's member directory and membership request queue without handing it a session. The API lives under `/api/v1/groups/<slug>/` and authenticates with a per-group bearer token, nothing else.
+
+### Tokens
+
+Tokens are minted and revoked at **`/admin/api-tokens`** (Admin > API tokens), which only a group admin reaches: a moderator neither sees it in the nav nor loads it, and gets `403` from the page, its data request and both its actions.
+
+- **Create** takes a name (1 to 100 characters) and a level, read-only or read-write. The page then shows the token once, with a copy button. It is never shown again, not on reload and not in the list, because the server no longer has it.
+- **Revoke** ends a token. The next request made with it gets `401`. A revoked token stays in the list, marked with the date, and cannot be restored; mint a new one instead.
+- The list shows each token's name, level, who created it and when, when it was last used, and whether it is revoked.
+
+A token reads `cc_<id>_<secret>`: the token's uuid, then 32 random bytes encoded base64url (43 characters). Only the SHA-256 of the secret is stored, in [`api_token`](data-model.md#data-model). The plaintext is never logged and never written to the audit trail; log lines and audit rows name a token by its id and name.
+
+Creating a token writes an `api-token.created` audit row and revoking one an `api-token.revoked` row, both in the `authz` category with the admin as actor and the token's name and scopes in `meta`.
+
+### Scopes
+
+A token holds a set of scopes. A read-only token holds `read`; a read-write token holds `read` and `write`.
+
+| Scope   | Reaches                                                       |
+| ------- | ------------------------------------------------------------- |
+| `read`  | the member list, one member, the pending request queue        |
+| `write` | approving and denying a membership request (needs `read` too) |
+
+### Authentication
+
+Send the token in an `Authorization` header:
+
+```sh
+curl -H "Authorization: Bearer cc_…" https://example.org/api/v1/groups/<slug>/requests
+```
+
+The API reads that header and nothing else. A session cookie is ignored, so a signed-in admin's browser cannot be made to call the API from another site, and a request that carries a session cookie and no `Authorization` header gets `401`. The browser-only controls in `src/hooks.server.ts` skip these routes, matched on the resolved route id: the cross-site origin check, the site gate (`SITE_GATE=password`) and the session lookup. A script needs no gate cookie, and a cross-site request carrying only a session cookie gets the API's JSON `401` rather than the origin check's text `403`. A cross-site page still cannot call the API with a token, since sending `Authorization` from another origin needs a CORS preflight the app never answers. Every other route, and any `/api/` path that matches no API route, keeps the origin check and the gate. The security headers apply to API responses as to every other.
+
+Each request is checked in this order, and the first failure answers:
+
+1. **The token.** A missing or malformed header, an unknown token, a wrong secret, a revoked token, or a token minted for another group all get the same `401` with the body `{"error":"unauthorized"}` and `WWW-Authenticate: Bearer`. The response does not say which check failed. A token authenticates for one group only: the group is resolved from the token, and a slug in the URL that is not that group's gets the same `401`, whether it names another group or none at all. A token cannot be used to learn which other slugs exist.
+2. **The group.** When the slug is the token's own group but that group is no longer active, the answer is `404` `{"error":"not_found"}`.
+3. **The rate limit.** 120 requests per token per 60-second window, counted in Redis with the same fixed-window counter as the sign-in limits. Past it, `429` `{"error":"rate_limited"}` with `Retry-After: 60`. Only an authenticated request spends a token's allowance, so nobody else can exhaust it.
+4. **The scope.** A `write` endpoint called with a read-only token gets `403` `{"error":"insufficient_scope"}`.
+
+An authenticated request also moves the token's last-used date, at most once a minute.
+
+Every response is JSON and carries `Cache-Control: private, no-store, max-age=0`.
+
+### Endpoints
+
+All paths are relative to `/api/v1/groups/<slug>`.
+
+#### `GET /members`
+
+Scope `read`. The active members, ordered as the directory orders them (by name, then address).
+
+- Query: `limit`, an integer from 1 to 200, default 50; `cursor`, the `nextCursor` of the previous page.
+- `200`: `{"members": [ … ], "nextCursor": "<member id>" | null}`. Each member is `{"id", "ref", "name", "city", "avatarId"}`: what the directory shows an admin, plus `ref` (the username, or the id when there is none) for building `/members/<ref>`, and `avatarId` for `/avatar/<avatarId>` (null without a photo). No address, no profile field, no private field.
+- `nextCursor` is null on the last page. The cursor is the id of the last member returned, so a member added or removed elsewhere in the list does not shift the next page.
+- `400` `{"error":"invalid_limit","max":200}` for a limit out of range or not an integer. `400` `{"error":"invalid_cursor"}` for a cursor that is not a uuid or names no active member; start again from the first page.
+
+#### `GET /members/<id>`
+
+Scope `read`. One active member, by uuid or username, in the same form as the list.
+
+- `200`: `{"member": { … }}`.
+- `404` `{"error":"not_found"}` when no active member of this group matches.
+
+#### `GET /requests`
+
+Scope `read`. The pending membership requests, oldest first, as Admin > Requests shows them.
+
+- `200`: `{"requests": [{"id", "email", "name", "details", "priorDenials"}, …]}`. `details` is the list of `{"label", "value", "href"?}` rows the request card shows; `priorDenials` is `[{"at", "reason"}, …]`, this address's earlier denials in this group, newest first.
+
+#### `POST /requests/<id>/approve`
+
+Scope `write`. No body. Approves the request exactly as the Approve button does: the member row, the `request.approved` and `member.created` audit rows, then the approval email.
+
+- `200`: `{"id", "status": "approved", "memberId"}`. `memberId` is null when the address was already an active member, whose profile is left as it was.
+- `409` `{"error":"not_pending"}` when the request was already approved or denied.
+- `404` `{"error":"not_found"}` when no request in this group has that id.
+
+#### `POST /requests/<id>/deny`
+
+Scope `write`. Optional JSON body `{"reason": "…"}`, at most 500 characters after trimming; an empty body, `{}` or a null reason denies with no reason. Denies the request exactly as the Deny button does: the `request.denied` audit row, then the applicant's sessions revoked. No email is sent.
+
+- `200`: `{"id", "status": "denied"}`.
+- `400` `{"error":"invalid_json"}` for a body that is not a JSON object; `400` `{"error":"invalid_reason"}` for a reason that is not a string or is longer than 500 characters. Nothing is decided.
+- `409` and `404` as for approve.
+
+### Audit
+
+A write made with a token is recorded with `actor_subject` `token:<token id>`, no `actor_email`, and the token's name as `meta.tokenName`, on every row it writes (`request.approved`, `request.denied`, `member.created`). The request's `decided_by` is the same `token:<id>`.
+
+### Left out on purpose
+
+No token reaches any of these, whatever its scopes; they stay behind an admin session:
+
+- granting, changing or revoking admin and moderator access (`/admin/access`)
+- minting, listing or revoking API tokens
+- the roster import and export
+- the landing page and showcase settings
+- location search settings
+- repo access
+- the audit trail
+- editing or deleting a member's profile, and anything else not listed under [Endpoints](#endpoints)
+
+Leaving out every function that grants access means a leaked token can never widen its own reach: the worst a leaked read-write token does is decide membership requests, and revoking it stops that on the next request.
 
 ## Roster export
 
@@ -358,8 +466,10 @@ Profile edits and deletions write Postgres alone and record themselves here, on 
 | `member.import-updated`               | `data`       | an import, per member changed                                |
 | `member.import-removed`               | `data`       | an import, per member removed                                |
 | `request.submitted`                   | `membership` | `/request`, with the submitted values                        |
-| `request.approved`                    | `authz`      | `/admin/requests`, target id is the request's id             |
-| `request.denied`                      | `authz`      | `/admin/requests`, with the reason if given                  |
+| `request.approved`                    | `authz`      | `/admin/requests` or the API, target id is the request's id  |
+| `request.denied`                      | `authz`      | `/admin/requests` or the API, with the reason if given       |
+| `api-token.created`                   | `authz`      | `/admin/api-tokens`, the token's name and scopes in `meta`   |
+| `api-token.revoked`                   | `authz`      | `/admin/api-tokens`, the token's name and scopes in `meta`   |
 | `repo-access.invited`                 | `authz`      | repo access, an invitation sent                              |
 | `repo-access.accepted`                | `authz`      | repo access, an acceptance seen                              |
 | `repo-access.revoked`                 | `authz`      | repo access, a collaborator removed or invitation canceled   |
@@ -378,6 +488,8 @@ Profile edits and deletions write Postgres alone and record themselves here, on 
 | `repo-access.mode-changed`            | `authz`      | repo access, the mode, old and new                           |
 | `repo-access.blocked`                 | `authz`      | repo access, a member or GitHub account blocked              |
 | `repo-access.unblocked`               | `authz`      | repo access, a block lifted                                  |
+
+A write made through the [API](#api) names the token as actor: `actor_subject` is `token:<token id>` and `meta.tokenName` is the name the admin gave it.
 
 A new subsystem adds an action string, never a column. `category` exists only to choose a retention window.
 
@@ -570,9 +682,11 @@ Clean URLs shown; each group page also exists at `/group/<slug>/…` (see [Clean
 | `/admin/export`                            | group admin                            | the roster as CSV (see "Roster export")                                                                                |
 | `/admin/import`                            | group admin                            | roster import from CSV, previewed before it applies (see "Roster import")                                              |
 | `/admin/access`                            | group admin                            | grant and revoke group admins                                                                                          |
+| `/admin/api-tokens`                        | group admin                            | mint and revoke API tokens (see [API](#api))                                                                           |
 | `/admin/repo-access`                       | group admin of the `repo_access.group` | repo access mode, requests and blocks; 404 in any other group                                                          |
 | `/avatar/[id]`                             | public, rate-limited                   | avatar image (random per-photo id)                                                                                     |
 | `/healthz`                                 | public                                 | health check                                                                                                           |
+| `/api/v1/groups/<slug>/…`                  | bearer token, rate-limited             | member directory and request queue for scripts; see [API](#api)                                                        |
 
 ## Mail
 

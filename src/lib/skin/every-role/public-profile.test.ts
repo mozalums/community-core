@@ -33,8 +33,12 @@ const db = fakeRequestDb();
 
 mock.module('$lib/server/groups', { namedExports: { getGroupBySlug: async () => GROUP } });
 mock.module('$lib/server/email', {
-	namedExports: { sendMembershipRequestNotice: async () => true }
+	namedExports: {
+		sendMembershipRequestNotice: async () => true,
+		sendMembershipApprovedEmail: async () => {}
+	}
 });
+mock.module('$lib/server/session-store', { namedExports: { deleteUserSessions: async () => 0 } });
 mock.module('$lib/server/rate-limit', {
 	namedExports: {
 		rateLimitKey: (b: string, id: string) => `${b}:${id}`,

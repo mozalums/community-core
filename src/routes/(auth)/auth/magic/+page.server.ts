@@ -30,9 +30,9 @@ export const load: PageServerLoad = async ({ url }) => {
 };
 
 export const actions: Actions = {
-	// A form action, not a `fetch`: SvelteKit's origin check runs on
-	// form-content-type POSTs, so confirming carries CSRF coverage without this
-	// route minting a token of its own.
+	// Confirming carries CSRF coverage from the origin check in hooks.server.ts,
+	// which refuses a form POST whose Origin is foreign, null or missing, without
+	// this route minting a token of its own.
 	confirm: async ({ request, cookies }) => {
 		const form = await request.formData();
 		const payload = await consumeMagicToken(String(form.get('token') ?? ''));

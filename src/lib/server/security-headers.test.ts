@@ -174,7 +174,7 @@ test('a magic-link URL never sends a path in its referrer', async () => {
 // The confirm button on /auth/magic is a form POST, and Fetch consults the
 // referrer policy when it builds the Origin header for any method that is not
 // GET or HEAD. Under `no-referrer` the browser sends `Origin: null`, which
-// SvelteKit's csrf.checkOrigin rejects, so this page cannot both hide its
+// the origin check in hooks.server.ts refuses, so this page cannot both hide its
 // referrer completely and accept its own form. Measured in Chrome: no-referrer
 // yields `Origin: null`, strict-origin yields the real origin.
 test('no policy on a page with a form action can be no-referrer', () => {

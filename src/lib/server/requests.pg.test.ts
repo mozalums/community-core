@@ -34,6 +34,8 @@ mock.module('$lib/server/postgres', {
 	}
 });
 mock.module('$lib/server/members', { namedExports: { setSourceRow: async () => {} } });
+mock.module('$lib/server/email', { namedExports: { sendMembershipApprovedEmail: async () => {} } });
+mock.module('$lib/server/session-store', { namedExports: { deleteUserSessions: async () => 0 } });
 mock.module('$lib/server/log', {
 	namedExports: { log: { debug() {}, info() {}, warn() {}, error() {} } }
 });

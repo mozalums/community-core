@@ -13,6 +13,7 @@ tmp
 .vercel/
 # BEGIN attic — managed by `attic`, do not edit between markers
 .drover.toml
+DROVER.md
 docs-internal
 docs-internal/DEPLOYING.md
 docs-internal/staging-deploy.sh
